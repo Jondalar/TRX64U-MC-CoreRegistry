@@ -3,16 +3,16 @@ import os
 import re
 import tomllib
 
-from common import HOST_PREFIX, IDCODE_MASK, KINDS, PARTS, STATES
+from common import HOST_PREFIX, IDCODE_MASK, KINDS, MAX_ENTRY, OWNER_PAT, PARTS, REPO_PAT, STATES
 
 TOP_KEYS = {"id", "name", "kind", "state", "maintainer", "repository"}
 PART_KEYS = ("version", "url", "size", "sha256", "idcode")
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
-SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-IDCODE_RE = re.compile(r"^[0-9a-f]{8}$")
+ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+LOGIN_RE = re.compile(OWNER_PAT)
+REPO_RE = re.compile(r"(%s)/(%s)" % (OWNER_PAT, REPO_PAT))
+SEMVER_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?")
+SHA_RE = re.compile(r"[0-9a-f]{64}")
+IDCODE_RE = re.compile(r"[0-9a-f]{8}")
 MAX_SIZE = 64 * 1024 * 1024
 
 
@@ -30,6 +30,8 @@ def parse(text, name):
 
 def validate(text, filename):
     """(entry dict or None, errors) for one entry file. `filename` is the path as the entry stands in the repository (cores/<id>.toml)."""
+    if len(text.encode("utf-8", "replace")) > MAX_ENTRY:
+        return None, ["%s: more than %d bytes" % (filename, MAX_ENTRY)]
     d, errs = parse(text, filename)
     if d is None:
         return None, errs
@@ -44,7 +46,7 @@ def validate(text, filename):
         if k not in TOP_KEYS and k not in PARTS:
             bad(k, "unknown field or part (parts: %s)" % ", ".join(PARTS))
     cid = d.get("id")
-    if "id" in d and not (isinstance(cid, str) and ID_RE.match(cid)):
+    if "id" in d and not (isinstance(cid, str) and ID_RE.fullmatch(cid)):
         bad("id", "must match %s" % ID_RE.pattern)
     elif "id" in d and os.path.basename(filename) != cid + ".toml":
         bad("id", "'%s' does not match the file name %s" % (cid, os.path.basename(filename)))
@@ -58,9 +60,9 @@ def validate(text, filename):
             bad("id", "an entry of the kind host has an id starting '%s', and only such an entry (CODEOWNERS names that path)" % HOST_PREFIX)
     if "state" in d and d["state"] not in STATES:
         bad("state", "'%s' is not one of %s" % (d["state"], ", ".join(STATES)))
-    if "maintainer" in d and not (isinstance(d["maintainer"], str) and LOGIN_RE.match(d["maintainer"])):
+    if "maintainer" in d and not (isinstance(d["maintainer"], str) and LOGIN_RE.fullmatch(d["maintainer"])):
         bad("maintainer", "not a GitHub login")
-    if "repository" in d and not (isinstance(d["repository"], str) and REPO_RE.match(d["repository"])):
+    if "repository" in d and not (isinstance(d["repository"], str) and REPO_RE.fullmatch(d["repository"])):
         bad("repository", "must be owner/name")
     parts = [p for p in PARTS if p in d]
     if not parts:
@@ -76,17 +78,17 @@ def validate(text, filename):
         for k in t:
             if k not in PART_KEYS:
                 bad("%s.%s" % (p, k), "unknown field")
-        if "version" in t and not (isinstance(t["version"], str) and SEMVER_RE.match(t["version"])):
+        if "version" in t and not (isinstance(t["version"], str) and SEMVER_RE.fullmatch(t["version"])):
             bad(p + ".version", "not a SemVer version")
         if "url" in t and not (isinstance(t["url"], str) and t["url"]):
             bad(p + ".url", "must be a string")
         if "size" in t and not (isinstance(t["size"], int) and not isinstance(t["size"], bool) and 0 < t["size"] <= MAX_SIZE):
             bad(p + ".size", "must be a whole number of bytes, 1 to %d" % MAX_SIZE)
-        if "sha256" in t and not (isinstance(t["sha256"], str) and SHA_RE.match(t["sha256"])):
+        if "sha256" in t and not (isinstance(t["sha256"], str) and SHA_RE.fullmatch(t["sha256"])):
             bad(p + ".sha256", "must be 64 lowercase hex digits")
         if "idcode" in t:
             v = t["idcode"]
-            if not (isinstance(v, str) and IDCODE_RE.match(v)):
+            if not (isinstance(v, str) and IDCODE_RE.fullmatch(v)):
                 bad(p + ".idcode", "must be 8 lowercase hex digits")
             elif (int(v, 16) ^ PARTS[p]["idcode"]) & IDCODE_MASK:
                 bad(p + ".idcode", "%s is not the IDCODE of the part %s (%08x)" % (v, p, PARTS[p]["idcode"]))

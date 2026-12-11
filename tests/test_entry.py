@@ -48,6 +48,11 @@ class EntryTest(unittest.TestCase):
         self.refused(entry_text(parts={"t100": {"idcode": "0362c093"}}), "t100.idcode", "03631093")
         self.refused(entry_text(parts={"t50": {"idcode": "03631093"}}), "t50.idcode")
 
+    def test_repository_follows_the_github_name_rules_and_size_cap(self):
+        for r in ("a.b/c", "a/..", "a/.", "-a/b", "a/b c", "a/b/c", "/b", "a/"):
+            self.refused(entry_text(repo=r, parts={"t50": {"url": "https://github.com/x/y/releases/download/v/a.cor"}}), "repository")
+        self.refused(entry_text() + "# " + "x" * 4100 + "\n", "more than 4096 bytes")
+
     def test_s1_id_equals_file_name_and_is_unique(self):
         self.refused(entry_text(), "does not match the file name", name="cores/other.toml")
         files = {"cores/demo.toml": entry_text(), "cores/other.toml": entry_text(cid="other")}

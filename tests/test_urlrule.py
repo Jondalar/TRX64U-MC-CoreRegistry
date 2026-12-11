@@ -28,6 +28,13 @@ class UrlRuleTest(unittest.TestCase):
                   "ftp://example.org/core.cor", ""):
             self.assertNotEqual(urlrule.check(u, "owner/repo"), [], u)
 
+    def test_whole_url_must_match_no_whitespace_or_control_characters(self):
+        for u in (U + "\n", U + " ", " " + U, U + "\t", U.replace("core", "co re"), U.replace("v1", "v\n1"),
+                  U.replace("owner/repo", "own.er/repo"), U.replace("owner/repo", "owner/.."), U.replace("owner/repo", "-/repo"),
+                  U.replace("/v1/", "/a/b/"), U + "#x", U.replace("/v1/", "/../")):
+            self.assertNotEqual(urlrule.check(u, "owner/repo"), [], repr(u))
+        self.assertEqual(urlrule.check(U.replace("owner/repo", "o-w/re.po_x").replace("/v1/", "/v1.0+b~2/"), "o-w/re.po_x"), [])
+
     def test_s4_cfw_and_ue2_refused(self):
         for n in ("fw.cfw", "fw.CFW", "fw.ue2", "fw.UE2"):
             e = urlrule.check("https://github.com/owner/repo/releases/download/v1/" + n, "owner/repo")

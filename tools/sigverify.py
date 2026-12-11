@@ -4,19 +4,29 @@ import subprocess
 import tempfile
 import os
 
-from common import SIG_NAMESPACE
+from common import MAX_SIG, SIG_NAMESPACE
 
-KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+(?: [^\r\n]*)?$")
-LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
+KEY_RE = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+(?: [^\r\n]*)?$")
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+
+
+ARMOR_RE = re.compile(rb"-----BEGIN SSH SIGNATURE-----\n(?:[A-Za-z0-9+/=]{1,76}\n){1,40}-----END SSH SIGNATURE-----\n?")
+
+
+def armor_ok(data):
+    """A .sig file: at most MAX_SIG bytes and exactly one armored SSH signature block, nothing before or after."""
+    if isinstance(data, str):
+        data = data.encode("utf-8", "replace")
+    return len(data) <= MAX_SIG and ARMOR_RE.fullmatch(data) is not None
 
 
 def key_ok(key):
-    return isinstance(key, str) and "\n" not in key and bool(KEY_RE.match(key.strip()))
+    return isinstance(key, str) and "\n" not in key and bool(KEY_RE.fullmatch(key.strip()))
 
 
 def verify(entry, sig, login, key, namespace=SIG_NAMESPACE):
     """True when `sig` (the text of cores/<id>.toml.sig) is a valid signature of the bytes `entry` by `key` under the principal `login`."""
-    if not (LOGIN_RE.match(login or "") and key_ok(key)):
+    if not (LOGIN_RE.fullmatch(login or "") and key_ok(key) and armor_ok(sig)):
         return False
     parts = key.strip().split(" ")
     with tempfile.TemporaryDirectory() as d:

@@ -11,6 +11,12 @@ STATES = ("maintained", "experimental", "orphaned")
 HOST_PREFIX = "host-"              # the id of an entry of the kind host starts so; CODEOWNERS names that path
 SIG_NAMESPACE = "trx64u-mc-registry"   # the namespace of `ssh-keygen -Y sign -n` (T239.4.5 proposal)
 MAX_FILE = 64 * 1024 * 1024        # the largest file the check downloads
+MAX_ENTRY = 4096                   # an entry file, bytes
+MAX_SIG = 2048                     # a .sig file, bytes
+MAX_ENTRIES_PER_PR = 10
+# GitHub names: an owner is letters, digits and single hyphens (no dot); a repository is letters, digits, . _ - (not "." or "..").
+OWNER_PAT = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
+REPO_PAT = r"(?!\.{1,2}(?:/|\Z))[A-Za-z0-9._-]{1,100}"        # not "." or ".."
 
 
 class RegError(Exception):
@@ -35,3 +41,8 @@ def part_of_idcode(idcode_hex):
         if (v ^ p["idcode"]) & IDCODE_MASK == 0:
             return k
     return None
+
+
+def safe(text):
+    """`text` with control characters escaped, so a file name cannot start a workflow command (`::`) or split a log line."""
+    return "".join(c if 32 <= ord(c) < 127 or ord(c) > 159 else "\\x%02x" % ord(c) for c in str(text))
