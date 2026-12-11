@@ -1,0 +1,7 @@
+Vendored, unchanged, from the MultiCore tree (tools/): cor_pack.py, descrec.py, libtab.py.
+Source commit (last change of these three files): 3b804dc2076b943c79378dda52034cc2e737ae7b, tree of integration at 6aec53ce9.
+sha256 ca86a2c858a12957ab57455e0c18cbb5662140948ffb4e4f2530f6208bb1bf3f  cor_pack.py
+sha256 0107b8b1f7502a77c60494ec55929f04b3fa4bb64664c1368242d6d657cc8216  descrec.py
+sha256 d7808b572acbc95a4f623c923d65da64f4a794a2cbf9d028e42c683eaae38fbe  libtab.py
+It does not know the hooks records 9 and 10 or the 100T part; tools/corcheck.py works around both and is the only importer.
+Renew: copy the three files, write the new commit and hashes here.
