@@ -1,4 +1,4 @@
-"""The hooks check (T239.4.1 S6): the command list of T239.4.3 D11 (`mkdir`, `write`, `copy`, `ask`, `fetch`, `cfg set`), every path inside
+"""The hooks check (T239.4.1 S6): the command list of T239.4 D11 (`mkdir`, `write`, `copy`, `ask`, `fetch`, `cfg set`), every path inside
 the core's folder, a ROM `fetch` URL only from a host on the free-sources list. No loops and no variables: a hook is a list of steps
 `[[step]]` with a `do`, nothing else at the top.
 The field names of a step are the proposal of T239.4.3 §3 (path, text, from, to, url, page, rom, sha256); the T239.4.3 spec has not fixed them,
@@ -7,17 +7,18 @@ import re
 import tomllib
 from urllib.parse import urlsplit
 
+# command -> {key: required}. A key outside the table is refused. The field names are the proposal of T239.4.3 §3.
 COMMANDS = {
     "mkdir": {"path": True},
-    "write": {"path": True, "text": False},
+    "write": {"path": True, "text": True},
     "copy": {"from": True, "to": True},
-    "ask": {"text": False},
-    "fetch": {"to": False},          # the proposal names the ROM by its row (`rom`); `to` is optional
-    "cfg set": {"key": False, "value": False},
+    "ask": {"text": True},
+    "fetch": {"rom": True, "page": True, "to": False, "url": False, "sha256": False},
+    "cfg set": {"key": True, "value": True},
 }
 PATH_KEYS = ("path", "from", "to")
 PATH_MAX = 100                       # coreapp/src/instfiles.h: the longest path of an installed file
-SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def free_hosts(text):
@@ -35,7 +36,7 @@ def free_hosts(text):
         return set(), errs + ["free-sources.toml: `source` must be an array of tables"]
     for i, s in enumerate(srcs):
         h = s.get("host") if isinstance(s, dict) else None
-        if not (isinstance(h, str) and re.match(r"^[a-z0-9.-]+$", h.lower()) and "." in h):
+        if not (isinstance(h, str) and re.fullmatch(r"[a-z0-9.-]+", h.lower()) and "." in h):
             errs.append("free-sources.toml: source %d has no valid `host`" % (i + 1))
         else:
             hosts.add(h.lower())
@@ -58,8 +59,13 @@ def path_error(p):
     return None
 
 
-def _step_lines(text):
-    return [i + 1 for i, ln in enumerate(text.splitlines()) if re.match(r"^\s*\[\[\s*step\s*\]\]", ln)]
+def _step_lines(text, count):
+    """The line of each step. [[step]] headers give their own lines; for an inline array (`step = [...]`) every step gets the line of the key."""
+    hdr = [i + 1 for i, ln in enumerate(text.splitlines()) if re.match(r"^\s*\[\[\s*step\s*\]\]", ln)]
+    if len(hdr) == count:
+        return hdr
+    key = next((i + 1 for i, ln in enumerate(text.splitlines()) if re.match(r"^\s*step\s*=", ln)), 1)
+    return [key] * count
 
 
 def check(record, text, hosts):
@@ -75,17 +81,22 @@ def check(record, text, hosts):
     steps = d.get("step", [])
     if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
         return errs + ["%s: `step` must be an array of tables" % record]
-    lines = _step_lines(text)
+    lines = _step_lines(text, len(steps))
     for n, s in enumerate(steps):
-        at = "%s, line %d (step %d)" % (record, lines[n] if n < len(lines) else 0, n + 1)
+        at = "%s, line %d (step %d)" % (record, lines[n], n + 1)
         cmd = s.get("do")
-        if cmd not in COMMANDS:
+        if not isinstance(cmd, str) or cmd not in COMMANDS:
             errs.append("%s: unknown command %r (the list: %s)" % (at, cmd, ", ".join(COMMANDS)))
             continue
+        allowed = COMMANDS[cmd]
         for k in s:
-            if k != "do" and not isinstance(s[k], (str, int, bool)):
+            if k == "do":
+                continue
+            if k not in allowed:
+                errs.append("%s: %s has no key '%s' (keys: %s)" % (at, cmd, k, ", ".join(allowed)))
+            elif not isinstance(s[k], (str, int, bool)):
                 errs.append("%s: key '%s' is not a plain value" % (at, k))
-        for k, needed in COMMANDS[cmd].items():
+        for k, needed in allowed.items():
             if needed and k not in s:
                 errs.append("%s: %s needs '%s'" % (at, cmd, k))
         for k in PATH_KEYS:
@@ -99,7 +110,7 @@ def check(record, text, hosts):
                 errs.append("%s: fetch url must be https" % at)
             elif u.hostname.lower() not in hosts:
                 errs.append("%s: fetch url host '%s' is not on the free-sources list" % (at, u.hostname))
-            if not (isinstance(s.get("sha256"), str) and SHA_RE.match(s["sha256"])):
+            if not (isinstance(s.get("sha256"), str) and SHA_RE.fullmatch(s["sha256"])):
                 errs.append("%s: fetch with a url needs its sha256 (64 lowercase hex)" % at)
     return errs
 

@@ -16,7 +16,7 @@ import entry as entrymod  # noqa: E402
 import filerule  # noqa: E402
 import hookscheck  # noqa: E402
 import urlrule  # noqa: E402
-from common import PARTS, RegError  # noqa: E402
+from common import MAX_ENTRIES_PER_PR, RegError, safe  # noqa: E402
 
 ENTRY = "cores/"
 
@@ -29,11 +29,37 @@ def _read(root, rel):
         return f.read()
 
 
+def _check_entry(p, d, hosts, fetch, offline):
+    errs = []
+    for part in entrymod.parts_of(d):
+        t = d[part]
+        where = "%s [%s]" % (p, part)
+        ue = urlrule.check(t["url"], d["repository"], d["kind"])
+        errs += ["%s: %s" % (where, x) for x in ue]
+        if ue or offline:
+            continue
+        try:
+            data = fetch(t["url"])
+        except RegError as ex:
+            errs.append("%s: %s" % (where, ex))
+            continue
+        ve = download.verify(data, t["size"], t["sha256"])
+        errs += ["%s: %s" % (where, x) for x in ve]
+        if ve or d["kind"] != "core":
+            continue
+        hooks, ce = corcheck.check(data, d["id"], t["version"], part)
+        errs += ["%s: %s" % (where, x) for x in ce]
+        errs += ["%s: %s" % (where, x) for x in hookscheck.check_hooks(hooks, hosts)]
+    return errs
+
+
 def check(head, base, files, fetch=download.fetch, offline=False):
-    """Error lines for the pull request: files = [(path, status)]."""
+    """Error lines for the pull request: files = [(path, status)]. Findings are plain text; the caller escapes them for the log."""
+    if not files:
+        return ["the pull request lists no changed file (a failed file list is not a green check)"]
     errs = []
     for p, _ in files:
-        if p.startswith("/") or ".." in p.split("/"):
+        if p.startswith("/") or ".." in p.split("/") or "\0" in p:
             return ["%s: path outside the repository" % p]
 
     def reader(rel):
@@ -41,10 +67,16 @@ def check(head, base, files, fetch=download.fetch, offline=False):
             return _read(head, rel)
         except (OSError, RegError):
             return None
+    kept = []
     for p, st in files:
-        if st != "removed" and os.path.islink(os.path.join(head, p)):
+        full = os.path.join(head, p)
+        if st != "removed" and os.path.islink(full):
             errs.append("%s: a symbolic link" % p)
-    errs += filerule.check_files([(p, s) for p, s in files if not os.path.islink(os.path.join(head, p))], reader)
+        elif st != "removed" and os.path.exists(full) and not os.path.isfile(full):
+            errs.append("%s: not a regular file" % p)
+        else:
+            kept.append((p, st))
+    errs += filerule.check_files(kept, reader)
     # free sources from the default branch
     try:
         hosts, e = hookscheck.free_hosts(_read(base, "free-sources.toml").decode("utf-8"))
@@ -56,12 +88,19 @@ def check(head, base, files, fetch=download.fetch, offline=False):
     texts = {}
     cdir = os.path.join(head, "cores")
     for n in sorted(os.listdir(cdir)) if os.path.isdir(cdir) else []:
-        if n.endswith(".toml") and not os.path.islink(os.path.join(cdir, n)):
-            texts[ENTRY + n] = _read(head, ENTRY + n).decode("utf-8", "replace")
+        full = os.path.join(cdir, n)
+        if n.endswith(".toml") and os.path.isfile(full) and not os.path.islink(full):
+            try:
+                texts[ENTRY + n] = _read(head, ENTRY + n).decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass                      # named by filerule when it is a changed file
     ents, e = entrymod.validate_set(texts)
-    changed = [p for p, s in files if s != "removed" and p.startswith(ENTRY) and p.endswith(".toml") and p.count("/") == 1]
+    changed = [p for p, s in kept if s != "removed" and p.startswith(ENTRY) and p.endswith(".toml") and p.count("/") == 1]
+    if len(changed) > MAX_ENTRIES_PER_PR:
+        errs.append("%d entries in one pull request, at most %d" % (len(changed), MAX_ENTRIES_PER_PR))
+        return errs
     errs += [x for x in e if any(x.startswith(c + ":") for c in changed)]
-    for p, s in files:
+    for p, s in kept:
         if p.startswith(ENTRY) and p.endswith(".toml.sig") and s != "removed":
             if not os.path.exists(os.path.join(head, p[:-4])):
                 errs.append("%s: a signature without its entry" % p)
@@ -69,25 +108,10 @@ def check(head, base, files, fetch=download.fetch, offline=False):
         d = ents.get(p)
         if d is None:
             continue
-        for part in entrymod.parts_of(d):
-            t = d[part]
-            where = "%s [%s]" % (p, part)
-            ue = urlrule.check(t["url"], d["repository"], d["kind"])
-            errs += ["%s: %s" % (where, x) for x in ue]
-            if ue or offline:
-                continue
-            try:
-                data = fetch(t["url"])
-            except RegError as ex:
-                errs.append("%s: %s" % (where, ex))
-                continue
-            ve = download.verify(data, t["size"], t["sha256"])
-            errs += ["%s: %s" % (where, x) for x in ve]
-            if ve or d["kind"] != "core":
-                continue
-            hooks, ce = corcheck.check(data, d["id"], t["version"], part)
-            errs += ["%s: %s" % (where, x) for x in ce]
-            errs += ["%s: %s" % (where, x) for x in hookscheck.check_hooks(hooks, hosts)]
+        try:
+            errs += _check_entry(p, d, hosts, fetch, offline)
+        except Exception as ex:      # fail closed: a crash is a finding, never a green check
+            errs.append("%s: internal error while checking (%s: %s)" % (p, type(ex).__name__, str(ex)[:120]))
     return errs
 
 
@@ -98,11 +122,15 @@ def main(argv=None):
     ap.add_argument("--files", required=True)
     ap.add_argument("--offline", action="store_true", help="no downloads (S3, S5, S6 skipped)")
     a = ap.parse_args(argv)
-    with open(a.files) as f:
-        files = [(x["filename"], x["status"]) for x in json.load(f)]
+    try:
+        with open(a.files) as f:
+            files = [(x["filename"], x["status"]) for x in json.load(f)]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print("FAIL the file list cannot be read: %s" % safe(e))
+        return 1
     errs = check(a.head, a.base, files, offline=a.offline)
     for e in errs:
-        print("FAIL " + e)
+        print("FAIL " + safe(e))
     print("%d finding(s)" % len(errs))
     return 1 if errs else 0
 

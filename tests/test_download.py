@@ -17,6 +17,36 @@ class DownloadTest(unittest.TestCase):
         self.assertIn("the entry says 4, the file has 3", errs[0])
         self.assertIn("the entry says %s, the file has %s" % ("0" * 64, hashlib.sha256(d).hexdigest()), errs[1])
 
+    def test_the_size_limit_is_enforced(self):
+        import io
+        import unittest.mock as mock
+
+        class Resp(io.BytesIO):
+            def __init__(self, data, length=None):
+                super().__init__(data)
+                self.headers = {} if length is None else {"Content-Length": str(length)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(resp):
+            op = mock.Mock()
+            op.open.return_value = resp
+            return mock.Mock(return_value=op)
+        with mock.patch("download.urllib.request.build_opener", opener(Resp(b"x" * 11))):
+            with self.assertRaises(RegError) as c:
+                download.fetch("https://github.com/o/r/releases/download/v/a.cor", limit=10)
+            self.assertIn("more than the 10", str(c.exception))
+        with mock.patch("download.urllib.request.build_opener", opener(Resp(b"x", length=999))):
+            with self.assertRaises(RegError) as c:
+                download.fetch("https://github.com/o/r/releases/download/v/a.cor", limit=10)
+            self.assertIn("999 bytes", str(c.exception))
+        with mock.patch("download.urllib.request.build_opener", opener(Resp(b"x" * 10, length=10))):
+            self.assertEqual(download.fetch("https://github.com/o/r/releases/download/v/a.cor", limit=10), b"x" * 10)
+
     def test_redirect_only_to_github_hosts(self):
         h = download._Redirect()
         import urllib.error

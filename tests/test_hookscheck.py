@@ -7,6 +7,10 @@ import corcheck
 HOSTS = {"free.example"}
 
 
+def fetch(*lines):
+    return step('do = "fetch"', 'rom = "R"', 'page = "https://example.org/p"', *lines)
+
+
 def step(*lines):
     return "\n".join(["[[step]]"] + list(lines)) + "\n"
 
@@ -43,11 +47,11 @@ class HooksCheckTest(unittest.TestCase):
         self.assertIn("longer than", errs[0])
 
     def test_s6_fetch_host_not_on_the_free_list_refused(self):
-        s = step('do = "fetch"', 'url = "https://other.example/s.rom"', 'sha256 = "%s"' % ("a" * 64))
+        s = fetch('url = "https://other.example/s.rom"', 'sha256 = "%s"' % ("a" * 64))
         self.assertIn("'other.example' is not on the free-sources list", self.run_check(s)[0])
         self.assertIn("not on the free-sources list", self.run_check(s, set())[0])      # the list starts empty: every url is refused
-        self.assertIn("must be https", self.run_check(step('do = "fetch"', 'url = "http://free.example/s.rom"', 'sha256 = "%s"' % ("a" * 64)))[0])
-        self.assertIn("needs its sha256", self.run_check(step('do = "fetch"', 'url = "https://free.example/s.rom"'))[0])
+        self.assertIn("must be https", self.run_check(fetch('url = "http://free.example/s.rom"', 'sha256 = "%s"' % ("a" * 64)))[0])
+        self.assertIn("needs its sha256", self.run_check(fetch('url = "https://free.example/s.rom"'))[0])
 
     def test_s6_no_variables_no_loops_nothing_but_steps(self):
         self.assertIn("top-level key 'vars'", self.run_check('[vars]\nx = 1\n' + step('do = "ask"'))[0])
@@ -57,6 +61,18 @@ class HooksCheckTest(unittest.TestCase):
     def test_s6_toml_error_and_missing_field(self):
         self.assertIn("not valid TOML", self.run_check("[[step]\n")[0])
         self.assertIn("mkdir needs 'path'", self.run_check(step('do = "mkdir"'))[0])
+
+    def test_s6_key_whitelist_and_fetch_page(self):
+        self.assertIn("mkdir has no key 'text'", self.run_check(step('do = "mkdir"', 'path = "a"', 'text = "x"'))[0])
+        self.assertIn("fetch needs 'page'", self.run_check(step('do = "fetch"', 'rom = "R"'))[0])
+        self.assertIn("write needs 'text'", self.run_check(step('do = "write"', 'path = "a"'))[0])
+
+    def test_s6_inline_array_and_non_string_do_report_without_crashing(self):
+        errs = self.run_check('step = [{do = "mkdir", path = "a"}, {do = "rm", path = "b"}]\n')
+        self.assertEqual(len(errs), 1)
+        self.assertIn("line 1 (step 2): unknown command 'rm'", errs[0])
+        self.assertIn("unknown command", self.run_check('step = [{do = ["mkdir"], path = "a"}]\n')[0])
+        self.assertIn("unknown command", self.run_check(step('do = 3'))[0])
 
     def test_s6_free_sources_file(self):
         self.assertEqual(hookscheck.free_hosts("# empty\n"), (set(), []))

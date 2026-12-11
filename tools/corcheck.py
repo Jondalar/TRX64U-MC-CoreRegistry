@@ -28,7 +28,15 @@ def _part(part):
 
 
 def check(blob, entry_id, version, part):
-    """(hooks {"pre","post"}, errors) for the bytes of a .cor that an entry lists under `part` ('t50' or 't100')."""
+    """(hooks {"pre","post"}, errors) for the bytes of a .cor that an entry lists under `part` ('t50' or 't100').
+    A file that makes the readers raise (struct.error, UnicodeDecodeError, ...) is a finding naming the exception, never a crash."""
+    try:
+        return _check(blob, entry_id, version, part)
+    except Exception as e:      # the input is arbitrary bytes from the internet: fail closed with a named finding
+        return {}, ["cor: unreadable file (%s: %s)" % (type(e).__name__, str(e)[:120])]
+
+
+def _check(blob, entry_id, version, part):
     try:
         stripped, hooks, errs = corhooks.read(blob)
     except corhooks.CorFormat as e:

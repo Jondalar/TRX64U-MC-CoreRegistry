@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import checkpr
+import common
 from tests.fixtures import entry_text, make_cor
 
 HOOK_BAD = '[[step]]\ndo = "write"\npath = "../x"\ntext = "x"\n'
@@ -16,7 +17,8 @@ class CheckPrTest(unittest.TestCase):
         self.head, self.base = os.path.join(self.tmp.name, "head"), os.path.join(self.tmp.name, "base")
         for d in (self.head, self.base):
             os.makedirs(os.path.join(d, "cores"))
-        open(os.path.join(self.base, "free-sources.toml"), "w").write("# empty\n")
+        with open(os.path.join(self.base, "free-sources.toml"), "w") as f:
+            f.write("# empty\n")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -57,7 +59,7 @@ class CheckPrTest(unittest.TestCase):
         self.assertIn("record 9 (pre hook), line 1", errs[0])
 
     def test_s6_fetch_url_refused_with_the_empty_free_list(self):
-        h = '[[step]]\ndo = "fetch"\nurl = "https://free.example/x"\nsha256 = "%s"\n' % ("a" * 64)
+        h = '[[step]]\ndo = "fetch"\nrom = "R"\npage = "https://example.org/p"\nurl = "https://free.example/x"\nsha256 = "%s"\n' % ("a" * 64)
         self.assertIn("free-sources", self.run_pr(make_cor(post=h))[0])
 
     def test_s7_binary_file_in_the_pull_request(self):
@@ -73,6 +75,41 @@ class CheckPrTest(unittest.TestCase):
     def test_offline_skips_the_download(self):
         self.put("cores/demo.toml", entry_text())
         self.assertEqual(checkpr.check(self.head, self.base, [("cores/demo.toml", "added")], fetch=None, offline=True), [])
+
+    def test_empty_file_list_is_not_green(self):
+        self.assertIn("lists no changed file", checkpr.check(self.head, self.base, [], offline=True)[0])
+
+    def test_more_than_ten_entries_refused(self):
+        files = []
+        for i in range(11):
+            self.put("cores/e%d.toml" % i, entry_text(cid="e%d" % i))
+            files.append(("cores/e%d.toml" % i, "added"))
+        self.assertIn("11 entries in one pull request", checkpr.check(self.head, self.base, files, offline=True)[0])
+
+    def test_control_characters_in_a_file_name_are_refused_and_escaped(self):
+        errs = checkpr.check(self.head, self.base, [("cores/x\n::error::y.toml", "added")], offline=True)
+        self.assertTrue(any("control character" in e for e in errs), errs)
+        self.assertTrue(all("\n" not in common.safe(e) for e in errs))
+        self.assertEqual(common.safe("a\nb\tc\x1b"), "a\\x0ab\\x09c\\x1b")
+
+    def test_a_directory_named_like_an_entry_is_a_finding_not_a_crash(self):
+        os.mkdir(os.path.join(self.head, "cores", "dir.toml"))
+        errs = checkpr.check(self.head, self.base, [("cores/dir.toml", "added")], offline=True)
+        self.assertTrue(any("not a regular file" in e for e in errs), errs)
+
+    def test_a_crash_in_a_reader_is_a_finding(self):
+        import struct
+        import corcheck
+        old = corcheck.cor_pack.parse
+        corcheck.cor_pack.parse = lambda b: (_ for _ in ()).throw(struct.error("boom"))
+        try:
+            errs = self.run_pr(make_cor())
+        finally:
+            corcheck.cor_pack.parse = old
+        self.assertIn("unreadable file (error: boom)", errs[0])
+
+    def test_unreadable_garbage_is_a_finding(self):
+        self.assertTrue(self.run_pr(b"TRXCOR01" + b"\xff" * 40))
 
     def test_symlink_in_the_pull_request_is_refused(self):
         os.symlink("/etc/passwd", os.path.join(self.head, "cores", "link.toml"))
