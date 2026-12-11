@@ -1,0 +1,34 @@
+# On a push to main: test, build the index per part, publish both as assets of the release `index`, regenerate the README.
+name: publish
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: publish
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Tests
+        run: python3 -I -m unittest
+      - name: Build the index and the README
+        run: python3 -I tools/buildindex.py --cores cores --out out --readme README.md
+      - name: Publish the index files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view index >/dev/null 2>&1 || gh release create index --title "Index" --latest=false --notes "index-t50.json and index-t100.json, rebuilt on every push to main."
+          gh release upload index out/index-t50.json out/index-t100.json --clobber
+      - name: Commit the README
+        run: |
+          if ! git diff --quiet README.md; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git commit -m "Regenerate the list of cores"
+            git push
+          fi

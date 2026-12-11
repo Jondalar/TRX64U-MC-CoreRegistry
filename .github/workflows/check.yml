@@ -1,0 +1,60 @@
+# Checks of a pull request and way 2 (T239.4.1). pull_request_target: this workflow and tools/ come from the default branch;
+# the pull request's files are checked out into head/ and are read as data, never run. No step runs a file of head/.
+name: check
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4.2.2
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: Changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | {filename, status}' | jq -s . > changed.json
+      - name: Check
+        run: python3 -I base/tools/checkpr.py --head head --base base --files changed.json
+  merge:
+    # Way 2: a trusted maintainer's signed entry. Anything else waits for Alex (the job then ends green without merging).
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4.2.2
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: Changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | {filename, status}' | jq -s . > changed.json
+      - name: Decide and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I base/tools/mergepr.py --head head --base base --files changed.json --author "$PR_AUTHOR" --number "$PR_NUMBER" --sha "$PR_SHA"
