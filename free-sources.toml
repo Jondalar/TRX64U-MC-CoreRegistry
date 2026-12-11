@@ -1,0 +1,5 @@
+# Hosts a ROM `fetch` URL of an install hook may name (a source that offers the ROMs freely itself, T239.4 D15).
+# Empty: every `fetch` with a url is refused. Alex adds a table when he names a source.
+#
+# [[source]]
+# host = "example.org"

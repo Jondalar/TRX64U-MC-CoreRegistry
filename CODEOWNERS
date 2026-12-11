@@ -1,0 +1,10 @@
+# Host entries (kind host, id starting host-), the trust lists, the workflows and the scripts are Alex's.
+# Core entries are not listed: a trusted maintainer's signed pull request merges by itself (tools/mergepolicy.py).
+/cores/host-*.toml        @Jondalar
+/cores/host-*.toml.sig    @Jondalar
+/maintainers.toml         @Jondalar
+/free-sources.toml        @Jondalar
+/CODEOWNERS               @Jondalar
+/.github/                 @Jondalar
+/tools/                   @Jondalar
+/tests/                   @Jondalar
