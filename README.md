@@ -40,7 +40,7 @@ sha256 = "<64 hex of the file>"
 idcode = "0362c093"            # 50T 0362c093, 100T 03631093
 ```
 
-The URL must be a release asset of `repository`; `.cfw` and `.ue2` files are not accepted. A pull request that adds a binary file is refused.
+The URL must be a release asset of `repository`; `.cfw` and `.ue2` files are not accepted (a tag containing `/` is not supported). An entry file is at most 4 KiB, a `.sig` file at most 2 KiB, a pull request changes at most 10 entries. A pull request that adds a binary file is refused.
 
 **Way 1, pull request.** Open a pull request with your entry. The check downloads the file, compares size and SHA-256, runs `cor_pack.py check`
 on it (id, version and part against the manifest), reads its install hooks (every path inside the core's folder, a ROM `fetch` URL only from a host
