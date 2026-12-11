@@ -1,7 +1,8 @@
+import os
 import unittest
 
 import corcheck
-from tests.fixtures import make_cor
+from tests.fixtures import desc_with_windows, make_cor
 
 
 class CorCheckTest(unittest.TestCase):
@@ -41,6 +42,13 @@ class CorCheckTest(unittest.TestCase):
         c = make_cor(manifest_edit=lambda m: m.update(fpga="xc7a100t"))
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertIn("fpga", "\n".join(errs))
+
+    def test_s5_a_description_with_windows_needs_the_vendored_host_toml(self):
+        c = make_cor(desc=desc_with_windows())
+        _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
+        self.assertEqual(errs, [])
+        self.assertTrue(os.path.exists(corcheck.cor_pack.descrec.HOST_TOML_A))
+        self.assertEqual(os.path.normpath(corcheck.cor_pack.descrec.HOST_TOML_A), os.path.normpath(os.path.join(os.path.dirname(corcheck.__file__), "gateware", "host.toml")))
 
     def test_hooks_records_are_read_and_announced(self):
         c = make_cor(pre='[[step]]\ndo = "mkdir"\npath = "roms"\n', post='[[step]]\ndo = "ask"\ntext = "x"\n')

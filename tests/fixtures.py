@@ -2,6 +2,7 @@
 (as MultiCore's tools/test_cor_pack.py does)."""
 import hashlib
 import json
+import os
 import struct
 
 import corcheck
@@ -25,7 +26,7 @@ def full_bit(idcode, axss=0x553525D3, frames=300):
     return hdr + b"e" + struct.pack(">I", len(cfg)) + cfg
 
 
-def make_cor(cid="demo", version="1.0.0", part="t50", bit_part=None, pre=None, post=None, manifest_edit=None):
+def make_cor(cid="demo", version="1.0.0", part="t50", bit_part=None, pre=None, post=None, manifest_edit=None, desc=None):
     """A large .cor for `part` (its manifest says that part); `bit_part` puts another part's bitstream inside (a lying file).
     pre/post: hook TOML texts, written as records 9 and 10 and announced in the manifest."""
     bp = bit_part or part
@@ -34,7 +35,7 @@ def make_cor(cid="demo", version="1.0.0", part="t50", bit_part=None, pre=None, p
     old = cp.IDCODE_XC7A50T
     cp.IDCODE_XC7A50T = PARTS[bp]["idcode"]
     try:
-        blob = cp.pack_large(cid, "Demo", version, bit, app, fpga=PARTS[part]["fpga"])
+        blob = cp.pack_large(cid, "Demo", version, bit, app, fpga=PARTS[part]["fpga"], desc=desc)
     finally:
         cp.IDCODE_XC7A50T = old
     recs = corhooks.split(blob)
@@ -70,3 +71,9 @@ def entry_text(cid="demo", kind="core", state="maintained", maintainer="alice", 
             if v is not None:
                 out.append("%s = %s" % (k, json.dumps(v)))
     return "\n".join(out) + "\n"
+
+
+def desc_with_windows():
+    """A compiled description record with [[window]] tables: MultiCore's tests/coreapp/golden/desc_keys.toml compiled with MultiCore's descrec."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "desc_keys.hex")) as f:
+        return bytes.fromhex(f.read().strip())
