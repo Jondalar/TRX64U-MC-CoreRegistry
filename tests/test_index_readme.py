@@ -39,21 +39,25 @@ class IndexTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             c = os.path.join(d, "cores")
             os.mkdir(c)
-            open(os.path.join(c, "a.toml"), "w").write(entry_text(cid="a"))
+            with open(os.path.join(c, "a.toml"), "w") as f:
+                f.write(entry_text(cid="a"))
             es, errs = indexgen.load_entries(c)
             self.assertEqual(errs, [])
             paths = indexgen.write(es, os.path.join(d, "out"))
             self.assertEqual([os.path.basename(p) for p in paths], ["index-t50.json", "index-t100.json"])
-            a = open(paths[0]).read()
+            with open(paths[0]) as f:
+                a = f.read()
             self.assertEqual(json.loads(a)["entries"][0]["id"], "a")
             indexgen.write(es, os.path.join(d, "out"))
-            self.assertEqual(open(paths[0]).read(), a)
+            with open(paths[0]) as f:
+                self.assertEqual(f.read(), a)
 
     def test_s2_a_broken_entry_stops_the_build(self):
         with tempfile.TemporaryDirectory() as d:
             c = os.path.join(d, "cores")
             os.mkdir(c)
-            open(os.path.join(c, "a.toml"), "w").write(entry_text(cid="a", state="x"))
+            with open(os.path.join(c, "a.toml"), "w") as f:
+                f.write(entry_text(cid="a", state="x"))
             self.assertTrue(indexgen.load_entries(c)[1])
 
     def test_the_repository_example_entry_is_valid(self):
@@ -76,6 +80,13 @@ class ReadmeTest(unittest.TestCase):
         e[0]["name"] = "x | y\n# h"
         self.assertNotIn("\n# h", readmegen.render(e))
 
+    def test_s11_angle_brackets_in_a_name_are_escaped(self):
+        e = ents(entry_text(cid="a"))
+        e[0]["name"] = "<script>x</script>"
+        out = readmegen.render(e)
+        self.assertNotIn("<script>", out)
+        self.assertIn("&lt;script&gt;", out)
+
     def test_s11_update_replaces_only_the_block_and_is_idempotent(self):
         es = ents(entry_text(cid="a"))
         readme = "# T\nbefore\n%s\nold\n%s\nafter\n" % (readmegen.BEGIN, readmegen.END)
@@ -88,7 +99,8 @@ class ReadmeTest(unittest.TestCase):
             readmegen.update("no markers", es)
 
     def test_s11_the_committed_readme_has_the_markers(self):
-        t = open(os.path.join(os.path.dirname(TOOLS), "README.md")).read()
+        with open(os.path.join(os.path.dirname(TOOLS), "README.md")) as f:
+            t = f.read()
         self.assertIn(readmegen.BEGIN, t)
 
 
@@ -103,7 +115,8 @@ class NoOwnNameTest(unittest.TestCase):
                 for f in fs:
                     p = os.path.join(dp, f)
                     if f.endswith((".py", ".yml", ".yaml", ".sh", ".txt")) or f == "SOURCE":
-                        t = open(p, encoding="utf-8", errors="replace").read().lower()
+                        with open(p, encoding="utf-8", errors="replace") as fh:
+                            t = fh.read().lower()
                         hits += [p for n in names if n.lower() in t]
         self.assertEqual(hits, [])
 
@@ -122,13 +135,16 @@ class NoOwnNameTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             shutil.copytree(TOOLS, os.path.join(d, "tools"), ignore=shutil.ignore_patterns("__pycache__"))
             os.mkdir(os.path.join(d, "cores"))
-            open(os.path.join(d, "cores", "mine.toml"), "w").write(entry_text(cid="mine", maintainer="carol", repo="carol/mine"))
+            with open(os.path.join(d, "cores", "mine.toml"), "w") as f:
+                f.write(entry_text(cid="mine", maintainer="carol", repo="carol/mine"))
             shutil.copy(os.path.join(root, "README.md"), d)
             env = {"GITHUB_REPOSITORY": "carol/registry", "PATH": os.environ.get("PATH", "")}
             r = subprocess.run([sys.executable, "-I", os.path.join(d, "tools", "buildindex.py")], cwd=d, env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual([e["id"] for e in json.load(open(os.path.join(d, "out", "index-t50.json")))["entries"]], ["mine"])
-            t = open(os.path.join(d, "README.md")).read()
+            with open(os.path.join(d, "out", "index-t50.json")) as f:
+                self.assertEqual([e["id"] for e in json.load(f)["entries"]], ["mine"])
+            with open(os.path.join(d, "README.md")) as f:
+                t = f.read()
             self.assertIn("carol/registry/releases/download/index", t)
             self.assertIn("`mine`", t)
             self.assertNotIn("`example`", t)

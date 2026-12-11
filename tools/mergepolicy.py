@@ -6,10 +6,10 @@ import tomllib
 
 import entry as entrymod
 import sigverify
-from common import HOST_PREFIX
+from common import HOST_PREFIX, MAX_ENTRIES_PER_PR, MAX_ENTRY
 
-ENTRY_RE = re.compile(r"^cores/([a-z0-9][a-z0-9_-]*)\.toml$")
-SIG_RE = re.compile(r"^cores/([a-z0-9][a-z0-9_-]*)\.toml\.sig$")
+ENTRY_RE = re.compile(r"cores/([a-z0-9][a-z0-9_-]{0,39})\.toml")
+SIG_RE = re.compile(r"cores/([a-z0-9][a-z0-9_-]{0,39})\.toml\.sig")
 
 
 def parse_maintainers(text):
@@ -24,7 +24,7 @@ def parse_maintainers(text):
             errs.append("maintainers.toml: unknown key '%s'" % k)
     for i, m in enumerate(d.get("maintainer", [])):
         login, cores, key = m.get("login"), m.get("cores"), m.get("key")
-        if not (isinstance(login, str) and entrymod.LOGIN_RE.match(login)) or not (isinstance(cores, list) and all(isinstance(c, str) for c in cores)) \
+        if not (isinstance(login, str) and entrymod.LOGIN_RE.fullmatch(login)) or not (isinstance(cores, list) and all(isinstance(c, str) for c in cores)) \
                 or not sigverify.key_ok(key):
             errs.append("maintainers.toml: maintainer %d needs login, cores (list of ids) and a public key" % (i + 1))
             continue
@@ -47,7 +47,7 @@ def decide(author, files, maintainers, base_entries, head_entries, checks_green,
         why.append("the pull request changes no file")
     ids = []
     for path, status in files:
-        m = ENTRY_RE.match(path) or SIG_RE.match(path)
+        m = ENTRY_RE.fullmatch(path) or SIG_RE.fullmatch(path)
         if not m:
             why.append("%s changes (only Alex merges anything but cores/<id>.toml and its .sig; maintainers.toml and free-sources.toml included)" % path)
             continue
@@ -55,6 +55,8 @@ def decide(author, files, maintainers, base_entries, head_entries, checks_green,
             why.append("%s is %s (only added or modified entries merge by themselves)" % (path, status))
         if m.group(1) not in ids:
             ids.append(m.group(1))
+    if len(ids) > MAX_ENTRIES_PER_PR:
+        why.append("%d entries in one pull request (at most %d merge by themselves)" % (len(ids), MAX_ENTRIES_PER_PR))
     me = maintainers.get((author or "").lower())
     if me is None:
         why.append("author %s is not in maintainers.toml" % author)
@@ -68,6 +70,9 @@ def decide(author, files, maintainers, base_entries, head_entries, checks_green,
         head = head_entries.get(cid)
         if head is None or head[1] is None:
             why.append("%s: no entry or no signature to read" % cid)
+            continue
+        if len(head[0]) > MAX_ENTRY or not sigverify.armor_ok(head[1]):
+            why.append("%s: entry over %d bytes, or the .sig is not exactly one armored signature of at most 2048 bytes" % (cid, MAX_ENTRY))
             continue
         d, errs = entrymod.parse(head[0].decode("utf-8", "replace"), cid)
         if d is None:

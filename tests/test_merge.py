@@ -111,7 +111,7 @@ class MergeTest(unittest.TestCase):
     def test_s10_s12_host_entry_never_merges(self):
         hosts = entry_text(cid="host-x", kind="host", repo="a/b")
         m, _ = mergepolicy.parse_maintainers('[[maintainer]]\nlogin = "alice"\ncores = ["host-x"]\nkey = "%s"\n' % self.pub1)
-        ok, why = self.case(cid="host-x", entry=hosts.replace('maintainer = "alice"', 'maintainer = "alice"'), maint=m)
+        ok, why = self.case(cid="host-x", entry=hosts, maint=m)
         self.assertFalse(ok)
         self.assertIn("kind host", "\n".join(why))
         # the kind flipped in the entry of an id without the prefix
@@ -145,6 +145,30 @@ class MergeTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("entry and signature must both be", "\n".join(why))
 
+    def test_a_signature_file_that_is_not_one_armored_block_waits(self):
+        e = entry_text().encode()
+        good = sign(self.k1, e)
+        for bad in (good + good, b"junk\n" + good, good + b"junk\n", good + b"A" * 3000):
+            ok, why = self.case(sig_over=bad)
+            self.assertFalse(ok)
+            self.assertIn("armored signature", "\n".join(why))
+
+    def test_oversized_entry_waits(self):
+        ok, why = self.case(entry=entry_text() + "# " + "x" * 5000 + "\n")
+        self.assertFalse(ok)
+
+    def test_more_than_ten_entries_wait(self):
+        files = []
+        for i in range(11):
+            files += [("cores/e%d.toml" % i, "added"), ("cores/e%d.toml.sig" % i, "added")]
+        ok, why = mergepolicy.decide("alice", files, self.maint, {}, {}, True)
+        self.assertIn("11 entries in one pull request", "\n".join(why))
+        self.assertFalse(ok)
+
+    def test_a_path_with_a_trailing_newline_is_not_an_entry(self):
+        ok, why = self.case(files=[("cores/demo.toml\n", "modified"), ("cores/demo.toml.sig", "modified")])
+        self.assertFalse(ok)
+
     def test_maintainers_file_is_parsed_strictly(self):
         self.assertTrue(mergepolicy.parse_maintainers('[[maintainer]]\nlogin = "a"\ncores = ["x"]\nkey = "no key"\n')[1])
         self.assertTrue(mergepolicy.parse_maintainers("[[maintainer\n")[1])
@@ -153,3 +177,66 @@ class MergeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MergePrTest(unittest.TestCase):
+    """tools/mergepr.py: the facts from two checkouts, then the decision."""
+    def setUp(self):
+        import mergepr
+        self.mp = mergepr
+        self.tmp = tempfile.TemporaryDirectory()
+        self.k, self.pub = keygen(self.tmp.name, "k")
+        self.head, self.base = os.path.join(self.tmp.name, "head"), os.path.join(self.tmp.name, "base")
+        for d in (self.head, self.base):
+            os.makedirs(os.path.join(d, "cores"))
+        with open(os.path.join(self.base, "maintainers.toml"), "w") as f:
+            f.write('[[maintainer]]\nlogin = "alice"\ncores = ["demo"]\nkey = "%s"\n' % self.pub)
+        e = entry_text().encode()
+        with open(os.path.join(self.head, "cores", "demo.toml"), "wb") as f:
+            f.write(e)
+        with open(os.path.join(self.head, "cores", "demo.toml.sig"), "wb") as f:
+            f.write(sign(self.k, e))
+        self.files = [("cores/demo.toml", "added"), ("cores/demo.toml.sig", "added")]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def read(p):
+        with open(p) as f:
+            return f.read()
+
+    def test_gather_reads_head_and_base(self):
+        be, he = self.mp.gather(self.head, self.base, self.files)
+        self.assertEqual(be, {"demo": None})
+        self.assertEqual(sorted(he), ["demo"])
+        self.assertTrue(he["demo"][1].startswith(b"-----BEGIN SSH SIGNATURE-----"))
+
+    def test_decision_merge_and_the_base_branch_rule(self):
+        self.assertEqual(self.mp.decide(self.head, self.base, self.files, "alice", "main", "main"), (True, []))
+        ok, why = self.mp.decide(self.head, self.base, self.files, "alice", "feature", "main")
+        self.assertFalse(ok)
+        self.assertIn("not the default branch", "\n".join(why))
+
+    def test_maintainers_toml_comes_from_the_base_not_the_pull_request(self):
+        os.remove(os.path.join(self.base, "maintainers.toml"))
+        with open(os.path.join(self.head, "maintainers.toml"), "w") as f:
+            f.write('[[maintainer]]\nlogin = "alice"\ncores = ["demo"]\nkey = "%s"\n' % self.pub)
+        ok, why = self.mp.decide(self.head, self.base, self.files, "alice", "main", "main")
+        self.assertFalse(ok)
+
+    def test_main_writes_the_output_line(self):
+        import json as j
+        fl = os.path.join(self.tmp.name, "files.json")
+        with open(fl, "w") as f:
+            j.dump([{"filename": p, "status": s} for p, s in self.files], f)
+        out = os.path.join(self.tmp.name, "out")
+        args = ["--head", self.head, "--base", self.base, "--files", fl, "--author", "alice", "--base-ref", "main", "--default-branch", "main", "--output", out]
+        self.assertEqual(self.mp.main(args), 0)
+        self.assertEqual(self.read(out), "merge=true\n")
+        self.assertEqual(self.mp.main(args + ["--checks-red"]), 0)
+        self.assertTrue(self.read(out).endswith("merge=false\n"))
+        with open(fl, "w") as f:
+            f.write("[]")
+        self.mp.main(args)
+        self.assertTrue(self.read(out).endswith("merge=false\n"))

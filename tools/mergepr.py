@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Way 2 (T239.4 D13): merge a pull request by itself when mergepolicy says so; otherwise leave it for Alex (exit 0, the reasons printed).
-Usage: mergepr.py --head DIR --base DIR --files changed.json --author LOGIN --number N --sha HEAD_SHA [--dry-run]
-Environment: GITHUB_REPOSITORY, and GH_TOKEN for `gh pr merge`. The merge is pinned to the head sha the checks ran on."""
+"""Way 2 (T239.4 D13), the decision only: reads the facts, asks mergepolicy, writes `merge=true` or `merge=false` to --output (a $GITHUB_OUTPUT file).
+The merge itself is a separate workflow job with the write token (`gh pr merge --squash --match-head-commit`); this script holds no token.
+A pull request that waits for Alex ends with exit 0 and the reasons printed.
+Usage: mergepr.py --head DIR --base DIR --files changed.json --author LOGIN --base-ref REF --default-branch REF [--output FILE] [--checks-red]"""
 import argparse
 import json
 import os
-import re
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mergepolicy  # noqa: E402
-from common import repo_slug  # noqa: E402
+from common import safe  # noqa: E402
 
 
 def _opt(root, rel):
@@ -19,11 +18,11 @@ def _opt(root, rel):
     if os.path.islink(p) or not os.path.isfile(p):
         return None
     with open(p, "rb") as f:
-        return f.read()
+        return f.read(1 << 20)
 
 
 def gather(head, base, files):
-    ids = sorted({m.group(1) for p, _ in files for m in (mergepolicy.ENTRY_RE.match(p) or mergepolicy.SIG_RE.match(p),) if m})
+    ids = sorted({m.group(1) for p, _ in files for m in (mergepolicy.ENTRY_RE.fullmatch(p) or mergepolicy.SIG_RE.fullmatch(p),) if m})
     base_entries, head_entries = {}, {}
     for cid in ids:
         b = _opt(base, "cores/%s.toml" % cid)
@@ -34,33 +33,45 @@ def gather(head, base, files):
     return base_entries, head_entries
 
 
+def decide(head, base, files, author, base_ref, default_branch, checks_green=True):
+    """(merge, reasons)."""
+    why = []
+    if base_ref != default_branch:
+        why.append("the pull request targets %s, not the default branch %s" % (base_ref, default_branch))
+    mt = _opt(base, "maintainers.toml")
+    try:
+        maint, errs = mergepolicy.parse_maintainers(mt.decode("utf-8") if mt is not None else "")
+    except UnicodeDecodeError:
+        maint, errs = {}, ["maintainers.toml: not UTF-8"]
+    be, he = gather(head, base, files)
+    ok, w = mergepolicy.decide(author, files, maint, be, he, checks_green)
+    why = errs + why + w
+    return (not why), why
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for k in ("head", "base", "files", "author", "number", "sha"):
+    for k in ("head", "base", "files", "author", "base-ref", "default-branch"):
         ap.add_argument("--" + k, required=True)
-    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--output", help="a file the line merge=true|false is appended to ($GITHUB_OUTPUT)")
     ap.add_argument("--checks-red", action="store_true", help="the checks job did not pass")
     a = ap.parse_args(argv)
-    with open(a.files) as f:
-        files = [(x["filename"], x["status"]) for x in json.load(f)]
-    mt = _opt(a.base, "maintainers.toml")
-    maint, errs = mergepolicy.parse_maintainers(mt.decode("utf-8") if mt is not None else "")
-    be, he = gather(a.head, a.base, files)
-    ok, why = mergepolicy.decide(a.author, files, maint, be, he, not a.checks_red)
-    why = errs + why
-    if why:
+    try:
+        with open(a.files) as f:
+            files = [(x["filename"], x["status"]) for x in json.load(f)]
+    except (OSError, ValueError, KeyError, TypeError):
+        files = []
+    ok, why = decide(a.head, a.base, files, a.author, a.base_ref, a.default_branch, not a.checks_red)
+    if ok:
+        print("MERGE by %s" % safe(a.author))
+    else:
         print("WAIT for Alex:")
         for w in why:
-            print("  - " + w)
-        return 0
-    print("MERGE %s by %s" % (a.number, a.author))
-    if a.dry_run:
-        return 0
-    if not re.match(r"^\d+$", a.number) or not re.match(r"^[0-9a-f]{40}$", a.sha):
-        print("bad number or sha")
-        return 1
-    r = subprocess.run(["gh", "pr", "merge", a.number, "--squash", "--match-head-commit", a.sha, "-R", repo_slug()])
-    return r.returncode
+            print("  - " + safe(w))
+    if a.output:
+        with open(a.output, "a") as f:
+            f.write("merge=%s\n" % ("true" if ok else "false"))
+    return 0
 
 
 if __name__ == "__main__":

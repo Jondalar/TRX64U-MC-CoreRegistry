@@ -8,7 +8,7 @@ END = "<!-- cores:end -->"
 
 
 def _cell(s):
-    return re.sub(r"[|\r\n]", " ", str(s)).replace("[", "\\[").replace("]", "\\]")
+    return re.sub(r"[|\r\n]", " ", str(s)).replace("[", "\\[").replace("]", "\\]").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _table(rows):
