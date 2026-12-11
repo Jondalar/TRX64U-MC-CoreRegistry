@@ -1,0 +1,37 @@
+"""Constants and helpers shared by the registry tools. No file here names the repository: its owner/name comes from the environment."""
+import os
+
+PARTS = {
+    "t50": {"idcode": 0x0362C093, "fpga": "xc7a50t"},
+    "t100": {"idcode": 0x03631093, "fpga": "xc7a100t"},
+}
+IDCODE_MASK = 0x0FFFFFFF           # without the 4-bit version, as the host compares
+KINDS = ("core", "host")
+STATES = ("maintained", "experimental", "orphaned")
+HOST_PREFIX = "host-"              # the id of an entry of the kind host starts so; CODEOWNERS names that path
+SIG_NAMESPACE = "trx64u-mc-registry"   # the namespace of `ssh-keygen -Y sign -n` (T239.4.5 proposal)
+MAX_FILE = 64 * 1024 * 1024        # the largest file the check downloads
+
+
+class RegError(Exception):
+    pass
+
+
+def repo_slug(env=None):
+    """owner/name of this repository from GITHUB_REPOSITORY (S13); raises when it is not set."""
+    v = (os.environ if env is None else env).get("GITHUB_REPOSITORY", "")
+    if v.count("/") != 1 or not all(v.split("/")):
+        raise RegError("GITHUB_REPOSITORY is not set to owner/name")
+    return v
+
+
+def part_of_idcode(idcode_hex):
+    """'t50' or 't100' for an IDCODE given as hex text, or None."""
+    try:
+        v = int(idcode_hex, 16)
+    except (TypeError, ValueError):
+        return None
+    for k, p in PARTS.items():
+        if (v ^ p["idcode"]) & IDCODE_MASK == 0:
+            return k
+    return None
