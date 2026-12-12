@@ -1,7 +1,7 @@
 id = "example"
 name = "Example"
 kind = "core"
-state = "experimental"
+state = "maintained"
 maintainer = "Jondalar"
 repository = "Jondalar/TRX64U-MC-CoreExample"
 
