@@ -1,4 +1,5 @@
-# Checks of a pull request and way 2 (T239.4.1). pull_request_target: this workflow and tools/ come from the default branch;
+# Checks of a pull request and way 2 (T239.4.1). pull_request_target (allowed by the repository's Actions event policy, which lists push,
+# workflow_dispatch and pull_request_target): this workflow and tools/ come from the default branch;
 # the pull request's files are checked out into head/ and are read as data, never run. No step runs a file of head/.
 # Jobs: check (read-only token), decide (read-only token), merge (write token, only when decide said merge).
 name: check
@@ -21,17 +22,19 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: base
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
           persist-credentials: false
+          # the head is read as data by base/tools (TOML, .sig, URLs), never run; a fork's head needs this opt-in of actions/checkout
+          allow-unsafe-pr-checkout: true
       - name: Changed files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,17 +52,19 @@ jobs:
     outputs:
       merge: ${{ steps.decide.outputs.merge }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: base
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
           persist-credentials: false
+          # the head is read as data by base/tools (TOML, .sig, URLs), never run; a fork's head needs this opt-in of actions/checkout
+          allow-unsafe-pr-checkout: true
       - name: Changed files
         env:
           GH_TOKEN: ${{ github.token }}
