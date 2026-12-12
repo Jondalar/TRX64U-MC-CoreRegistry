@@ -1,6 +1,5 @@
 """Synthetic .cor files and entries for the tests. No real bitstream: full_bit builds a configuration data of the right shape
 (as MultiCore's tools/test_cor_pack.py does)."""
-import hashlib
 import json
 import os
 import struct
@@ -28,29 +27,24 @@ def full_bit(idcode, axss=0x553525D3, frames=300):
 
 def make_cor(cid="demo", version="1.0.0", part="t50", bit_part=None, pre=None, post=None, manifest_edit=None, desc=None):
     """A large .cor for `part` (its manifest says that part); `bit_part` puts another part's bitstream inside (a lying file).
-    pre/post: hook TOML texts, written as records 9 and 10 and announced in the manifest."""
+    pre/post: hook TOML texts, packed by cor_pack as records 9 and 10 (announced in the manifest, "records": 1)."""
     bp = bit_part or part
     bit = full_bit(PARTS[bp]["idcode"])
     app = bytes((i * 7 + 3) & 0xFF for i in range(4096))
     old = cp.IDCODE_XC7A50T
-    cp.IDCODE_XC7A50T = PARTS[bp]["idcode"]
+    cp.IDCODE_XC7A50T = PARTS[bp]["idcode"]       # pack_large compares the bitstream with IDCODE_XC7A50T only (corcheck._part)
     try:
-        blob = cp.pack_large(cid, "Demo", version, bit, app, fpga=PARTS[part]["fpga"], desc=desc)
+        blob = cp.pack_large(cid, "Demo", version, bit, app, fpga=PARTS[part]["fpga"], desc=desc,
+                             pre=None if pre is None else pre.encode(), post=None if post is None else post.encode())
     finally:
         cp.IDCODE_XC7A50T = old
+    if not manifest_edit:
+        return blob
     recs = corhooks.split(blob)
     m = json.loads(recs[0][1])
-    extra = []
-    for t, text in ((9, pre), (10, post)):
-        if text is not None:
-            b = text.encode()
-            w = corhooks.HOOK_RECORDS[t]
-            m[w + "_size"], m[w + "_sha256"] = len(b), hashlib.sha256(b).hexdigest()
-            extra.append((t, b))
-    if manifest_edit:
-        manifest_edit(m)
+    manifest_edit(m)
     recs[0] = (1, json.dumps(m, sort_keys=True, separators=(",", ":")).encode())
-    return corhooks.join(recs + extra)
+    return corhooks.join(recs)
 
 
 def entry_text(cid="demo", kind="core", state="maintained", maintainer="alice", repo="alice/demo", parts=None, **over):

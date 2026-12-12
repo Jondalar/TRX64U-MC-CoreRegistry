@@ -249,7 +249,7 @@ RESTART_CLEAR_MAX = 1 << 24 # the most RAM a restart clears (16 MiB)
 NONE = 0xFFFFFFFF
 MAX_SIZE = 0x20000
 LIMITS = dict(area=8, tab=32, node=320, action=24, setting=16, hide=16, rename=16, bind=700, ext=48, size=16, value=8192, ctab=16,
-              task=64, media=6, ftype=32, fact=200, cset=330)
+              task=64, media=7, ftype=32, fact=200, cset=330)
 ESIZE = dict(area=20, tab=24, node=52, action=40, setting=32, hide=4, rename=8, bind=16, ext=4, size=4, value=4, ctab=28,
              task=36, media=44, ftype=24, fact=36, cset=36)
 ESIZE_V3_MEDIA = 24
@@ -2435,7 +2435,7 @@ def _sections(doc, setbinds, st, replaces=()):
         secs.append((SEC_WINMEDIA, _sec_fields(w, WINMEDIA_FIELDS, "window_media", st)))
     if "sector_media" in doc:
         w = _need(doc, "sector_media", dict, "description")
-        _int_in(w, "nunits", 1, 2, "sector_media")
+        _int_in(w, "nunits", 1, 3, "sector_media")
         secs.append((SEC_SECMEDIA, _sec_fields(w, SECMEDIA_FIELDS, "sector_media", st)))
     if replaces:
         secs.append((SEC_REPLACE, _sec_replace(replaces, st)))
@@ -2661,7 +2661,7 @@ def _parse_sections(blob, off, size, s, ncset, out, ver=6):
                 raise DescError("%s: %d bytes, %d expected" % (what, len(p), 4 * len(fields)))
             out[key] = _field_dict(words(len(fields)), fields, what, s)
             if (key == "window_media" and not 1 <= out[key]["ntracks"] <= 160) or (key == "window_media" and not 1 <= out[key]["nslots"] <= 4) or \
-               (key == "sector_media" and not 1 <= out[key]["nunits"] <= 2):
+               (key == "sector_media" and not 1 <= out[key]["nunits"] <= 3):
                 raise DescError("%s: a count is out of range" % what)
         elif sid == SEC_ROMSET:
             if len(p) != 4 * (1 + ROMSET_SIZES_ + len(ROMSET_FIELDS)):

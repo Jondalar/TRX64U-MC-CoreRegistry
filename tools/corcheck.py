@@ -1,7 +1,7 @@
 """The .cor check (T239.4.1 S5): the vendored `cor_pack.py check`, then the entry's id, version and part against the manifest.
-The vendored packer knows the 50T only and refuses record types above 8; this module sets the part's IDCODE for the duration of the call and
-hands it the file without the hooks records (corhooks). When MultiCore's cor_pack learns both (T239.4.4), renew tools/vendor and these two
-workarounds fall away."""
+The vendored parse_large compares a large core's bitstream with IDCODE_XC7A50T only; this module sets the part's IDCODE for the duration of
+the call. When MultiCore's cor_pack takes the part (T239.4.4 P4), renew tools/vendor and this workaround falls away.
+cor_pack reads and checks the hooks records 9 and 10 itself; corhooks reads them beside it for hookscheck."""
 import contextlib
 import importlib
 import os
@@ -38,12 +38,12 @@ def check(blob, entry_id, version, part):
 
 def _check(blob, entry_id, version, part):
     try:
-        stripped, hooks, errs = corhooks.read(blob)
+        hooks, errs = corhooks.read(blob)
     except corhooks.CorFormat as e:
         return {}, ["cor: %s" % e]
     try:
         with _part(part):
-            m, _ = cor_pack.parse(stripped)
+            m, _ = cor_pack.parse(blob)
     except cor_pack.CorError as e:
         return hooks, ["cor_pack check: %s" % e] + errs
     if m.get("kind") != cor_pack.KIND_LARGE:

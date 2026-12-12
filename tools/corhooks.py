@@ -1,6 +1,7 @@
-"""The hooks records of a .cor: the ONE place that knows their layout (T239.4.4 proposal, to be swapped when its reader is built).
+"""The hooks records of a .cor as the registry reads them, beside the vendored cor_pack (which checks them too, T_PRE and T_POST).
 Record 9 is the pre hook, record 10 the post hook, each a TOML text; the manifest announces them as pre_size, pre_sha256, post_size, post_sha256.
-The container is the one of cor_pack.py: "TRXCOR01", u32 length, then records of u32 type, u32 length, bytes, types strictly increasing."""
+The container is the one of cor_pack.py: "TRXCOR01", u32 length, then records of u32 type, u32 length, bytes, types strictly increasing.
+corcheck reads the hooks here and not from cor_pack.parse, so hookscheck gets them and their findings are named even when cor_pack refuses the file."""
 import hashlib
 import json
 import struct
@@ -39,14 +40,12 @@ def join(records):
 
 
 def read(blob):
-    """(blob without the hooks records, {"pre": text, "post": text} for those present, errors).
-    The vendored cor_pack refuses record types above 8, so corcheck hands it the stripped blob. Errors: a record the manifest does not announce
+    """({"pre": text, "post": text} for those present, errors). Errors: a record the manifest does not announce
     or announces wrongly, an announced record that is absent, a hook that is not UTF-8."""
     recs = split(blob)
-    rest = [(t, b) for t, b in recs if t not in HOOK_RECORDS]
     errs, hooks = [], {}
     try:
-        m = json.loads(rest[0][1]) if rest and rest[0][0] == 1 else {}
+        m = json.loads(recs[0][1]) if recs and recs[0][0] == 1 else {}
     except ValueError:
         m = {}
     if not isinstance(m, dict):
@@ -65,4 +64,4 @@ def read(blob):
     for w in HOOK_RECORDS.values():
         if w not in have and (w + "_size") in m:
             errs.append("manifest announces the %s hook (%s_size) but the file holds no such record" % (w, w))
-    return join(rest), hooks, errs
+    return hooks, errs
