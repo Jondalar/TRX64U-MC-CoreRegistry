@@ -3,12 +3,13 @@ import os
 import re
 import tomllib
 
-from common import HOST_PREFIX, IDCODE_MASK, KINDS, MAX_ENTRY, OWNER_PAT, PARTS, REPO_PAT, STATES
+from common import BOT_PAT, HOST_PREFIX, IDCODE_MASK, KINDS, MAX_ENTRY, OWNER_PAT, PARTS, REPO_PAT, STATES
 
 TOP_KEYS = {"id", "name", "kind", "state", "maintainer", "repository"}
 PART_KEYS = ("version", "url", "size", "sha256", "idcode")
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
-LOGIN_RE = re.compile(OWNER_PAT)
+LOGIN_RE = re.compile(OWNER_PAT)                         # a person: the entry field maintainer
+ACTOR_RE = re.compile("%s|%s" % (OWNER_PAT, BOT_PAT))    # who opens a pull request and stands in maintainers.toml: a person or a GitHub App bot
 REPO_RE = re.compile(r"(%s)/(%s)" % (OWNER_PAT, REPO_PAT))
 SEMVER_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?")
 SHA_RE = re.compile(r"[0-9a-f]{64}")

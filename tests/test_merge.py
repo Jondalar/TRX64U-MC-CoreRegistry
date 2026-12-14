@@ -175,6 +175,62 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(mergepolicy.parse_maintainers("# empty\n"), ({}, []))
 
 
+class BotLoginTest(unittest.TestCase):
+    """A GitHub App publishes: its login `<slug>[bot]` stands in maintainers.toml; the entries name the human."""
+    BOT = "trx64-mc-publisher[bot]"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.k, cls.pub = keygen(cls.tmp.name, "k")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def table(self, login, person=None):
+        return '[[maintainer]]\nlogin = "%s"\n%scores = ["demo"]\nkey = "%s"\n' % (login, 'person = "%s"\n' % person if person else "", self.pub)
+
+    def test_bot_login_is_accepted_with_a_person(self):
+        m, errs = mergepolicy.parse_maintainers(self.table(self.BOT, "alice"))
+        self.assertEqual(errs, [])
+        self.assertEqual(m[self.BOT]["person"], "alice")
+
+    def test_bot_login_without_a_person_is_refused(self):
+        self.assertTrue(mergepolicy.parse_maintainers(self.table(self.BOT))[1])
+        self.assertTrue(mergepolicy.parse_maintainers(self.table(self.BOT, "x[bot]"))[1])
+
+    def test_malformed_bot_logins_are_refused(self):
+        for login in ("Foo[bot]", "a--b[bot]", "x[bot]y", "[bot]", "-a[bot]", "a-[bot]", "a[BOT]", "a[bot", "a[bot][bot]", "a_b[bot]", "a b[bot]",
+                      "a" * 40 + "[bot]", "a[bot]\n"):
+            self.assertTrue(mergepolicy.parse_maintainers(self.table(login, "alice"))[1], repr(login))
+            self.assertFalse(sigverify.LOGIN_RE.fullmatch(login), repr(login))
+        for login in ("foo[bot]", "a-b[bot]", "a1[bot]", "trx64-mc-publisher[bot]"):
+            self.assertEqual(mergepolicy.parse_maintainers(self.table(login, "alice"))[1], [], login)
+
+    def test_the_entry_maintainer_stays_a_person(self):
+        import entry
+        self.assertIn("maintainer", "\n".join(entry.validate(entry_text(maintainer=self.BOT), "cores/demo.toml")[1]))
+
+    def test_the_principal_with_brackets_signs_and_verifies(self):
+        e = entry_text().encode()
+        s = sign(self.k, e)
+        self.assertTrue(sigverify.verify(e, s, self.BOT, self.pub))
+        self.assertFalse(sigverify.verify(e + b"#", s, self.BOT, self.pub))
+
+    def test_bot_author_merges_the_persons_entry(self):
+        m, _ = mergepolicy.parse_maintainers(self.table(self.BOT, "alice"))
+        e = entry_text().encode()
+        files = [("cores/demo.toml", "modified"), ("cores/demo.toml.sig", "modified")]
+        ok, why = mergepolicy.decide(self.BOT, files, m, {"demo": entry_text()}, {"demo": (e, sign(self.k, e))}, True)
+        self.assertEqual((ok, why), (True, []))
+        ok, why = mergepolicy.decide(self.BOT, files, m, {"demo": entry_text(maintainer="bob")}, {"demo": (e, sign(self.k, e))}, True)
+        self.assertFalse(ok)
+        e2 = entry_text(maintainer=self.BOT.replace("[bot]", "")).encode()
+        ok, why = mergepolicy.decide(self.BOT, files, m, {"demo": entry_text()}, {"demo": (e2, sign(self.k, e2))}, True)
+        self.assertFalse(ok)
+
+
 if __name__ == "__main__":
     unittest.main()
 
