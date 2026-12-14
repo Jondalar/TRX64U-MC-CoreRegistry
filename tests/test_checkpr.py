@@ -45,9 +45,9 @@ class CheckPrTest(unittest.TestCase):
         self.assertIn("the entry says %s" % ("0" * 64), errs[1])
         self.assertIn("the entry says 5, the file has", errs[0])
 
-    def test_s4_foreign_url_is_refused_before_any_download(self):
-        errs = self.run_pr(make_cor(), {"url": "https://github.com/evil/repo/releases/download/v1/x.cor"})
-        self.assertIn("not the entry's own repository", errs[0])
+    def test_s4_cfw_url_is_refused_before_any_download(self):
+        errs = self.run_pr(make_cor(), {"url": "https://github.com/evil/repo/releases/download/v1/x.cfw"})
+        self.assertIn("not in the registry", errs[0])
 
     def test_s5_part_mismatch(self):
         errs = self.run_pr(make_cor(part="t50"), part="t100")

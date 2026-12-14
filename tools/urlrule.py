@@ -1,5 +1,5 @@
-"""The URL rule (T239.4.1 S4): an entry's file is a release asset of the entry's own repository, and never a .cfw or .ue2.
-The whole URL must match https://github.com/<owner>/<repo>/releases/download/<tag>/<file>; a tag with a slash is not supported."""
+"""The URL rule (T239.4.1 S4, D5): an entry's file is a release asset of any GitHub repository, and never a .cfw or .ue2.
+The entry's `repository` is only the project page and is not compared with the URL. The whole URL must match https://github.com/<owner>/<repo>/releases/download/<tag>/<file>; a tag with a slash is not supported."""
 import re
 
 from common import OWNER_PAT, REPO_PAT
@@ -10,16 +10,14 @@ FORBIDDEN_EXT = (".cfw", ".ue2")
 EXT_OF_KIND = {"core": ".cor", "host": ".txu"}
 
 
-def check(url, repository, kind="core"):
+def check(url, kind="core"):
     """Error lines for `url`, empty = pass."""
     if not isinstance(url, str):
         return ["url: not a string"]
     m = URL_RE.fullmatch(url)
     if not m:
-        return ["url: must be exactly https://github.com/%s/releases/download/<tag>/<file> (no query, no slash in the tag, only A-Z a-z 0-9 . _ + ~ -)" % repository]
-    owner, repo, _tag, name = m.groups()
-    if (owner + "/" + repo).lower() != repository.lower():
-        return ["url: repository %s/%s is not the entry's own repository %s" % (owner, repo, repository)]
+        return ["url: must be exactly https://github.com/<owner>/<repo>/releases/download/<tag>/<file> (no query, no slash in the tag, only A-Z a-z 0-9 . _ + ~ -)"]
+    name = m.group(4)
     low = name.lower()
     for ext in FORBIDDEN_EXT:
         if low.endswith(ext):
