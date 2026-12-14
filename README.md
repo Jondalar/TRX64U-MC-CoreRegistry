@@ -28,6 +28,8 @@ by a pull request that changes `maintainer`; the team merges it).
 
 ## Publish a core
 
+Only full GitHub releases are taken: a pre-release or a draft is refused by the pull request check and by publish-entry.
+
 An entry is `cores/<id>.toml`:
 
 ```toml
@@ -46,7 +48,7 @@ sha256 = "<64 hex of the file>"
 idcode = "0362c093"            # 50T 0362c093, 100T 03631093
 ```
 
-The URL must be exactly `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`, a release asset of any GitHub repository; it is not compared with `repository`. `.cfw` and `.ue2` files are not accepted, and the extension must fit the kind (`.cor`, `.txu` for host) (a tag containing `/` is not supported). An entry file is at most 4 KiB, a `.sig` file at most 2 KiB, a pull request changes at most 10 entries. A pull request that adds a binary file is refused.
+The URL must be exactly `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`, a release asset of a published full release (not a draft, not a pre-release) of any GitHub repository; the check reads `GET repos/<owner>/<repo>/releases/tags/<tag>` and is red otherwise; it is not compared with `repository`. `.cfw` and `.ue2` files are not accepted, and the extension must fit the kind (`.cor`, `.txu` for host) (a tag containing `/` is not supported). An entry file is at most 4 KiB, a `.sig` file at most 2 KiB, a pull request changes at most 10 entries. A pull request that adds a binary file is refused.
 
 **Way 1, pull request.** Open a pull request with your entry. The check downloads the file, compares size and SHA-256, runs `cor_pack.py check`
 on it (id, version and part against the manifest), reads its install hooks (every path inside the core's folder, a ROM `fetch` URL only from a host
@@ -63,8 +65,8 @@ as `login`, with `person` = your GitHub login. The entry's `maintainer` stays th
 
 ### Publish from your release workflow
 
-One reusable workflow does it for every core repository: `.github/workflows/publish-entry.yml` of this repository. After your release is published, call it. It reads the
-published release over the public API (read-only; a draft or a missing `SHA256SUMS` stops), downloads every `.cor` and checks it against GitHub's digest and `SHA256SUMS`
+One reusable workflow does it for every core repository: `.github/workflows/publish-entry.yml` of this repository. After your GitHub release is published, call it (for example `on: release: types: [published]`), never on a CI pre-release: only full releases go into the registry. It reads the
+published release over the public API (read-only; a draft, a pre-release or a missing `SHA256SUMS` stops), downloads every `.cor` and checks it against GitHub's digest and `SHA256SUMS`
 (every other asset is ignored), and writes `cores/<id>.toml` from the files: id, name, version and IDCODE from the `.cor` manifest, the part (`t50`/`t100`) from the IDCODE,
 the URL, size and SHA-256 from the asset. Every `.cor` passes this repository's own checks (`tools/entry.py`, `tools/urlrule.py`, the `.cor` and hooks check of the pull
 request check) before a pull request is opened, so a pull request the checks would refuse is never sent. A `.cor` without `id` or `idcode` in its manifest (a partial core)
@@ -118,12 +120,12 @@ MultiCore: the release is in another repository, two ids are published by someon
 
 ```yaml
   registry:
-    needs: prerelease
+    needs: release
     permissions:
       contents: read
     uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>
     with:
-      release: ${{ needs.prerelease.outputs.tag }}
+      release: ${{ needs.release.outputs.tag }}
       release-repository: Jondalar/trx64mc-builds
       project: Jondalar/TRX64U-MultiCore
       maintainer: Jondalar
