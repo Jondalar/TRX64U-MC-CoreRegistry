@@ -1,0 +1,13 @@
+id = "trx64uk"
+name = "TRX64UK"
+kind = "core"
+state = "maintained"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64-Ultimate-Kawari"
+
+[t50]
+version = "0.3.1"
+url = "https://github.com/Jondalar/trx64mc-builds/releases/download/uk-v0.3.1-dd512bdd/trx64uk.cor"
+size = 3661250
+sha256 = "93b9c82552ff5b527f7e83a62c654f2049e6cd52b6b2b554f61d3e5350449b89"
+idcode = "0362c093"
