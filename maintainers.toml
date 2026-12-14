@@ -1,8 +1,12 @@
 # Way 2 (trusted maintainers): one table per person. Alex adds a table once, with the person's public SSH key.
+# This file stays Alex's (CODEOWNERS); the team merges way 1 only.
 # The person's release workflow signs each entry (`ssh-keygen -Y sign -n trx64u-mc-registry`), and the registry workflow
 # merges a signed pull request that changes only the cores listed here. Taking the table out ends it.
+# `login` is the author of the pull request: a person, or a GitHub App's bot login (`<slug>[bot]`; slug in lower case, digits, single hyphens).
+# `person` (required for a bot, optional otherwise) is the human GitHub login that the entries name as `maintainer`.
 #
 # [[maintainer]]
 # login = "github-login"
 # cores = ["core-id", "other-core-id"]
 # key = "ssh-ed25519 AAAA... comment"
+# person = "github-login"      # only with a bot login, e.g. login = "trx64-mc-publisher[bot]"

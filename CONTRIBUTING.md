@@ -1,7 +1,8 @@
 # Contributing
 
-- Add or update a core by a pull request that changes `cores/<id>.toml` only (how: README, "Publish a core"). The checks run on it; Alex reviews and merges.
-- A trusted maintainer (a table in `maintainers.toml`) may sign the entry; a signed pull request that changes only his cores merges by itself.
-- The registry holds text. No `.cor`, `.txu`, `.cfw`, `.ue2`, ROM or disk image: the file is a release asset of the core's own repository.
+- Add or update a core by a pull request that changes `cores/<id>.toml` only (how: README, "Publish a core"). The checks run on it; the team (Alex, Mike, Rick) reviews and merges.
+- A trusted maintainer (a table in `maintainers.toml`) may sign the entry; a signed pull request that changes only his cores merges by itself. The pull request may come from a GitHub App whose bot login (`<slug>[bot]`) stands in his table.
+- An orphaned core is taken over by a pull request that changes `maintainer`; the team merges it.
+- The registry holds text. No `.cor`, `.txu`, `.cfw`, `.ue2`, ROM or disk image: the file is a release asset of any GitHub release (`https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`); `repository` in the entry is only the project page the README links.
 - A ROM `fetch` in an install hook may name only a host of `free-sources.toml`.
-- Changes to `tools/`, `tests/`, `.github/`, `maintainers.toml`, `free-sources.toml` and every `host-*` entry are Alex's. Run `python3 -I -m unittest` first.
+- Changes to `tools/`, `tests/`, `.github/`, `maintainers.toml`, `free-sources.toml` and every `host-*` entry stay Alex's (code owner approval). Run `python3 -I -m unittest` first.
