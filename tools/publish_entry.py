@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+"""publish-entry (T239.4.5 D13): a core repository's released files become registry entries and pull requests. Run by .github/workflows/publish-entry.yml;
+every setting comes from the environment (the workflow passes the caller's inputs there, never into the command line).
+
+  PE_RELEASE             tags of published releases, space separated (required)
+  PE_RELEASE_REPOSITORY  owner/name that holds those releases (required)
+  PE_PROJECT             owner/name, the entries' `repository` (required)
+  PE_MAINTAINER          the entries' `maintainer` (required)
+  PE_SKIP                core ids to leave out; PE_MAINTAINED: ids whose state is maintained, every other is experimental
+  PE_HOST_ID, PE_HOST_NAME   set: a .txu of a release gives one entry of the kind host with that id (it starts host-) and name
+  PE_DRY_RUN             "true": write the files, open nothing
+  REGISTRY               owner/name of the registry (the called workflow's own repository)
+  REGISTRY_APP_ID + REGISTRY_APP_KEY   the GitHub App: installation token for the registry alone, branch in the registry, author <slug>[bot]. Wins over REGISTRY_TOKEN
+  REGISTRY_TOKEN         classic token with public_repo: branch in the maintainer's fork; its login must be PE_MAINTAINER
+  REGISTRY_SSH_KEY       private key; core entries are signed (ssh-keygen -Y sign -n trx64u-mc-registry), a host entry never
+  GH_TOKEN               optional, reads of the releases API only
+  OUT_DIR                where the files go when no pull request is opened (default ./registry-out)
+  REGISTRY_API, RELEASES_API   API bases (tests)
+
+1. Every release must be published (not a draft) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
+   digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
+2. The entries come from the files: the .cor manifest gives id, name, version, IDCODE; the part is t50 or t100 from the IDCODE; url, size and sha256 from the asset. Each
+   .cor passes the registry's own .cor check (tools/corcheck.py: manifest against the bitstream's IDCODE, id, version, part), its hooks check and tools/entry.py and
+   tools/urlrule.py, so no pull request is opened that the registry's checks would refuse. No entry for a skipped id, a manifest without id or idcode, or a version
+   that is not SemVer (each with a log line). No entry at all: red.
+3. Pull requests: the core ids in bundles of at most 10, each host entry alone; branch entry-<release>-<bundle>; an open pull request of the head is reused; a re-run after
+   the merge opens nothing; a failed bundle does not stop the others and the run ends red with the list.
+4. Without app and token the files are written to OUT_DIR and the run is green with a ::warning::.
+"""
+import base64
+import glob
+import hashlib
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "vendor"))
+import corcheck  # noqa: E402
+import corhooks  # noqa: E402
+import entry as entrymod  # noqa: E402
+import filerule  # noqa: E402
+import hookscheck  # noqa: E402
+import urlrule  # noqa: E402
+import cor_pack as C  # noqa: E402   (the vendored one: corcheck put its directory on the path)
+import txu_pack as T  # noqa: E402
+from common import MAX_ENTRIES_PER_PR, PARTS, SIG_NAMESPACE, part_of_idcode, safe  # noqa: E402
+
+NAMESPACE = SIG_NAMESPACE
+MAX_FILE = 64 * 1024 * 1024
+PAUSE = 1.0                  # seconds between write calls (GitHub's secondary rate limit)
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}")
+
+
+def die(msg):
+    raise SystemExit("publish_entry: " + msg)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- the release, read-only
+
+class FetchError(Exception):
+    pass
+
+
+class _Transient(Exception):
+    pass
+
+
+class Api:
+    """The releases API and the asset downloads, GET only (a public asset address is fetched without any credential)."""
+    TRIES = 6
+
+    def __init__(self, base, repo, token=""):
+        self.base, self.repo, self.token = base.rstrip("/"), repo, token
+
+    @staticmethod
+    def _retry(what, fn):
+        wait = float(os.environ.get("FETCH_RETRY_WAIT", "5"))
+        last = None
+        for i in range(Api.TRIES):
+            try:
+                return fn()
+            except _Transient as e:
+                last = str(e)
+            if i + 1 < Api.TRIES:
+                w = min(60.0, wait * (2 ** i))
+                print("publish_entry: %s: %s; try %d of %d in %.0f s" % (what, last, i + 2, Api.TRIES, w), file=sys.stderr, flush=True)
+                time.sleep(w)
+        raise FetchError("%s: %s (%d tries)" % (what, last, Api.TRIES))
+
+    @staticmethod
+    def _urlopen(url, headers):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise
+            if e.code >= 500 or e.code == 429:
+                raise _Transient("HTTP %d" % e.code)
+            raise FetchError("%s: HTTP %d" % (url.split("?")[0], e.code))
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise _Transient(str(e) or type(e).__name__)
+
+    def release(self, tag):
+        hdr = {"Accept": "application/vnd.github+json", "User-Agent": "trx64-registry"}
+        if self.token:
+            hdr["Authorization"] = "Bearer " + self.token
+        url = "%s/repos/%s/releases/tags/%s" % (self.base, self.repo, urllib.parse.quote(tag))
+
+        def get():
+            with self._urlopen(url, hdr) as r:
+                try:
+                    return json.load(r)
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    raise _Transient("release %s: %s" % (tag, e))
+        try:
+            return self._retry(url, get)
+        except urllib.error.HTTPError:
+            raise FetchError("no published release %s in %s" % (tag, self.repo))
+
+    def download(self, url, dest, limit=MAX_FILE):
+        def get():
+            h, n = hashlib.sha256(), 0
+            with self._urlopen(url, {"User-Agent": "trx64-registry"}) as r, open(dest, "wb") as f:
+                while True:
+                    try:
+                        b = r.read(1 << 20)
+                    except (OSError, http.client.HTTPException) as e:
+                        raise _Transient("%s after %d bytes" % (e, n))
+                    if not b:
+                        break
+                    n += len(b)
+                    if n > limit:
+                        raise FetchError("%s is larger than %d MiB" % (url.rsplit("/", 1)[-1], limit >> 20))
+                    h.update(b)
+                    f.write(b)
+                want = r.headers.get("Content-Length")
+                if want and want.isdigit() and int(want) != n:
+                    raise _Transient("%d of %s bytes" % (n, want))
+            return h.hexdigest()
+        return self._retry(url.split("?")[0], get)
+
+
+def sums_of(d):
+    p = os.path.join(d, "SHA256SUMS")
+    if not os.path.isfile(p):
+        die("%s has no SHA256SUMS" % d)
+    out = {}
+    for line in open(p):
+        m = re.match(r"^([0-9a-f]{64})  (\S+)$", line.rstrip("\n"))
+        if not m or m.group(2) in out:
+            die("SHA256SUMS is malformed: %r" % safe(line[:80]))
+        out[m.group(2)] = m.group(1)
+    return out
+
+
+def wanted(name, with_host):
+    return name.endswith(".cor") or (with_host and name.endswith(".txu"))
+
+
+def fetch(tag, d, api, with_host=False):
+    """SHA256SUMS and every .cor (and .txu) of the published release `tag` into d, each compared with GitHub's digest and with SHA256SUMS. Returns the file names.
+    A draft, a missing SHA256SUMS, a mismatch or a file SHA256SUMS does not list: stop."""
+    try:
+        rel = api.release(tag)
+    except FetchError as e:
+        die(str(e))
+    if rel.get("draft"):
+        die("%s is a draft, not a published release" % tag)
+    assets = {a["name"]: a for a in rel.get("assets", [])}
+    if "SHA256SUMS" not in assets:
+        die("%s has no SHA256SUMS" % tag)
+
+    def get(n):
+        if not NAME_RE.fullmatch(n):
+            die("%s: the asset name %r is not usable" % (tag, safe(n)))
+        try:
+            got = api.download(assets[n]["browser_download_url"], os.path.join(d, n))
+        except FetchError as e:
+            die(str(e))
+        listed = (assets[n].get("digest") or "")[7:]
+        if listed and listed != got:
+            die("%s: the download has SHA-256 %s, GitHub lists %s" % (n, got, listed))
+        return got
+
+    get("SHA256SUMS")
+    sums = sums_of(d)
+    names = sorted(n for n in assets if wanted(n, with_host))
+    for n in names:
+        got = get(n)
+        if sums.get(n) != got:
+            die("%s: SHA256SUMS says %s, the file has %s" % (n, sums.get(n), got))
+    return names
+
+
+# ---------------------------------------------------------------- the entries
+
+class Cfg:
+    def __init__(self, release, release_repository, project, maintainer, skip="", maintained="", host_id="", host_name="", registry="trx64-mc/registry"):
+        self.tags = release.split()
+        self.release_repository, self.project, self.maintainer = release_repository, project, maintainer
+        self.skip, self.maintained = set(skip.split()), set(maintained.split())
+        self.host_id, self.host_name, self.registry = host_id, host_name, registry
+        if not self.tags:
+            die("no release tag given")
+        if len(set(self.tags)) != len(self.tags):
+            die("a release tag is given twice")
+        if self.host_id and not self.host_id.startswith("host-"):
+            die("host-id %r must start with host-" % self.host_id)
+        if self.host_id and not self.host_name:
+            die("host-id is set, host-name is not")
+
+
+def entry_of(cfg, tag, path, kind, cid, name, state, version, part, idcode):
+    n = os.path.basename(path)
+    return {"id": cid, "name": name, "kind": kind, "state": state, "maintainer": cfg.maintainer, "repository": cfg.project, "part": part, "version": version, "tag": tag,
+            "file": n, "url": "https://github.com/%s/releases/download/%s/%s" % (cfg.release_repository, tag, n), "size": os.path.getsize(path), "sha256": sha256(path),
+            "idcode": idcode}
+
+
+def cor_entry(cfg, tag, path, hosts, say):
+    """The entry of one .cor, or None with a log line; die when the file fails the registry's own check."""
+    n = os.path.basename(path)
+    blob = open(path, "rb").read()
+    try:
+        recs = corhooks.split(blob)
+        m = json.loads(recs[0][1]) if recs and recs[0][0] == 1 else {}
+    except (corhooks.CorFormat, ValueError) as e:
+        die("%s: not a core file (%s)" % (n, e))
+    if not isinstance(m, dict) or not m.get("id") or not m.get("idcode"):
+        say("publish_entry: %s: no id or idcode in its manifest (a partial .cor, not a large core), no entry" % n)
+        return None
+    cid = m["id"]
+    if cid in cfg.skip:
+        say("publish_entry: %s: id %s is in skip, no entry" % (n, safe(cid)))
+        return None
+    version = m.get("version")
+    if not isinstance(version, str) or not entrymod.SEMVER_RE.fullmatch(version):
+        say("publish_entry: %s: version %r is not SemVer, no entry" % (n, safe(version)))
+        return None
+    part = part_of_idcode(m["idcode"])
+    if part is None:
+        die("%s: manifest IDCODE %s is neither the XC7A50T nor the XC7A100T" % (n, safe(m["idcode"])))
+    hooks, errs = corcheck.check(blob, cid, version, part)      # also: the manifest's IDCODE is the one the bitstream writes (parse_large)
+    errs = errs + hookscheck.check_hooks(hooks, hosts)
+    if errs:
+        die("%s fails the registry's .cor check:\n  %s" % (n, "\n  ".join(safe(e) for e in errs)))
+    state = "maintained" if cid in cfg.maintained else "experimental"
+    return entry_of(cfg, tag, path, "core", cid, m.get("name") or cid, state, version, part, m["idcode"].lower())
+
+
+def txu_entry(cfg, tag, path, say):
+    n = os.path.basename(path)
+    blob = open(path, "rb").read()
+    try:
+        m = T.parse(blob)
+        T.verify(blob, m)
+        hp = [q for q in m["parts"] if q["kind"] == T.KIND_HOST]
+        if not hp:
+            die("%s has no host part" % n)
+        idcode, _ = C.scan_config(blob[hp[0]["off"]:hp[0]["off"] + hp[0]["size"]])
+    except (T.TxuError, C.CorError) as e:
+        die("%s: %s" % (n, e))
+    if idcode is None:
+        die("%s: no IDCODE in the host bitstream" % n)
+    if not entrymod.SEMVER_RE.fullmatch(m["version"]):
+        say("publish_entry: %s: version %r is not SemVer, no host entry" % (n, safe(m["version"])))
+        return None
+    part = part_of_idcode("%08x" % idcode)
+    if part is None:
+        die("%s: host IDCODE %08x is neither the XC7A50T nor the XC7A100T" % (n, idcode))
+    return entry_of(cfg, tag, path, "host", cfg.host_id, cfg.host_name, "maintained", m["version"], part, "%08x" % idcode)
+
+
+def derive(cfg, tag, d, names, hosts, say=print):
+    out = []
+    for n in names:
+        p = os.path.join(d, n)
+        e = cor_entry(cfg, tag, p, hosts, say) if n.endswith(".cor") else txu_entry(cfg, tag, p, say)
+        if e:
+            out.append(e)
+    return out
+
+
+def q(s):
+    return json.dumps(s)
+
+
+def toml(entries, cid):
+    es = [e for e in entries if e["id"] == cid]
+    top = ("name", "kind", "state", "maintainer", "repository")
+    for e in es[1:]:
+        if any(e[k] != es[0][k] for k in top):
+            die("the entries of %s differ in %s" % (cid, "/".join(k for k in top if e[k] != es[0][k])))
+    if len({e["part"] for e in es}) != len(es):
+        die("%s has two entries of one part (%s)" % (cid, ", ".join(e["file"] for e in es)))
+    lines = ["id = %s" % q(cid)] + ["%s = %s" % (k, q(es[0][k])) for k in top]
+    for e in sorted(es, key=lambda e: list(PARTS).index(e["part"])):
+        lines += ["", "[%s]" % e["part"], "version = %s" % q(e["version"]), "url = %s" % q(e["url"]), "size = %d" % e["size"],
+                  "sha256 = %s" % q(e["sha256"]), "idcode = %s" % q(e["idcode"])]
+    return "\n".join(lines) + "\n"
+
+
+def ids_of(entries):
+    return list(dict.fromkeys(e["id"] for e in entries))
+
+
+def check_entries(entries):
+    """The registry's entry rules (tools/entry.py, tools/urlrule.py) on the text that will be sent; stop on any finding."""
+    texts = {"cores/%s.toml" % cid: toml(entries, cid) for cid in ids_of(entries)}
+    _, errs = entrymod.validate_set(texts)
+    for e in entries:
+        errs += ["%s: %s" % (e["file"], x) for x in urlrule.check(e["url"], e["kind"])]
+    if errs:
+        die("the entries break the registry's rules:\n  " + "\n  ".join(safe(x) for x in errs))
+
+
+# ---------------------------------------------------------------- signing, the sender
+
+def plan(entries, sender, key):
+    """[{name, kind, ids, signed, pull_request}]: the core ids in order in bundles of at most 10, each host entry alone; a host entry is never signed."""
+    kinds = {}
+    for e in entries:
+        kinds.setdefault(e["id"], set()).add(e["kind"])
+    for cid, k in kinds.items():
+        if len(k) != 1:
+            die("%s has entries of two kinds" % cid)
+    cores = [c for c, k in kinds.items() if k == {"core"}]
+    hosts = [c for c, k in kinds.items() if k == {"host"}]
+    out = []
+    for i in range(0, len(cores), MAX_ENTRIES_PER_PR):
+        out.append({"name": "cores-%d" % (i // MAX_ENTRIES_PER_PR + 1), "kind": "core", "ids": cores[i:i + MAX_ENTRIES_PER_PR], "signed": bool(key), "pull_request": bool(sender)})
+    for h in hosts:
+        out.append({"name": h, "kind": "host", "ids": [h], "signed": False, "pull_request": bool(sender)})
+    return out
+
+
+def _keyfile(td, name, text):
+    k = os.path.join(td, name)
+    fd = os.open(k, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(text.encode() + (b"" if text.endswith("\n") else b"\n"))
+    return k
+
+
+def sign(path, key):
+    if os.path.exists(path + ".sig"):
+        os.remove(path + ".sig")        # ssh-keygen -Y sign will not overwrite
+    with tempfile.TemporaryDirectory() as td:
+        k = _keyfile(td, "key", key)
+        try:
+            r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True)
+        except FileNotFoundError:
+            die("ssh-keygen is not installed in this environment: the entries cannot be signed")
+        if r.returncode != 0:
+            die("ssh-keygen -Y sign: %s" % r.stderr.strip()[:200])
+    return path + ".sig"
+
+
+class Gh:
+    """The registry's API with a token; call() gives the JSON, None for a 404."""
+
+    def __init__(self, base, token):
+        self.base, self.token = base.rstrip("/"), token
+
+    def call(self, method, path, body=None):
+        req = urllib.request.Request("%s/%s" % (self.base, path), method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json", "User-Agent": "trx64-registry"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            die("%s %s: HTTP %d %s" % (method, path, e.code, e.read()[:200].decode("utf-8", "replace")))
+
+
+def b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def app_jwt(app_id, pem, now=None):
+    """The app's JWT (RS256, 9 minutes), signed by openssl; the key goes through a 0600 file in a temporary directory, never argv."""
+    now = int(time.time()) if now is None else now
+    head = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}, separators=(",", ":")).encode())
+    with tempfile.TemporaryDirectory() as td:
+        k = _keyfile(td, "key.pem", pem)
+        try:
+            r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", k], input=("%s.%s" % (head, body)).encode(), capture_output=True)
+        except FileNotFoundError:
+            die("openssl is not installed in this environment: no app token")
+        if r.returncode != 0:
+            die("openssl could not sign with REGISTRY_APP_KEY: %s" % r.stderr.decode("utf-8", "replace").strip()[:200])
+    return "%s.%s.%s" % (head, body, b64url(r.stdout))
+
+
+def app_token(base, reg, app_id, pem, gh=None):
+    """(installation token for the registry alone, the app's bot login)."""
+    gh = gh or Gh
+    jwt = gh(base, app_jwt(app_id, pem))
+    inst = jwt.call("GET", "repos/%s/installation" % reg)
+    if not inst:
+        die("the app %s is not installed on %s" % (app_id, reg))
+    slug = (jwt.call("GET", "app") or {}).get("slug") or inst.get("app_slug")
+    tok = jwt.call("POST", "app/installations/%d/access_tokens" % inst["id"], {"repositories": [reg.split("/")[1]]})
+    if not tok or not tok.get("token"):
+        die("the app's installation %d gave no token for %s" % (inst["id"], reg))
+    return tok["token"], "%s[bot]" % slug
+
+
+def login(api, maintainer):
+    me = api.call("GET", "user")["login"]
+    if me.lower() != maintainer.lower():
+        die("the token belongs to %s, the entries name %s as maintainer: no pull request is opened" % (me, maintainer))
+    return me
+
+
+def pull_request(api, reg, me, branch, title, body, files, pause=None, direct=False):
+    """One pull request: a branch from the registry's head, the files, the pull request (an open one for the same head is reused). direct (the app): the branch is
+    in the registry itself and the head is the bare branch; else the branch is in the fork of `me` and the head is me:branch."""
+    pause = PAUSE if pause is None else pause
+    base = api.call("GET", "repos/%s" % reg)["default_branch"]
+    if direct:
+        fork, owner = reg, reg.split("/")[0]
+    else:
+        fork, owner = "%s/%s" % (me, reg.split("/")[1]), me
+        if not api.call("GET", "repos/%s" % fork):
+            api.call("POST", "repos/%s/forks" % reg, {"default_branch_only": True})
+            for _ in range(30):
+                if api.call("GET", "repos/%s/git/ref/heads/%s" % (fork, base)):
+                    break
+                time.sleep(5)
+        api.call("POST", "repos/%s/merge-upstream" % fork, {"branch": base})
+    head = api.call("GET", "repos/%s/git/ref/heads/%s" % (reg, base))["object"]["sha"]
+    branch = re.sub(r"[^A-Za-z0-9._-]", "-", branch)
+    if api.call("GET", "repos/%s/git/ref/heads/%s" % (fork, branch)):
+        api.call("PATCH", "repos/%s/git/refs/heads/%s" % (fork, branch), {"sha": head, "force": True})
+    else:
+        api.call("POST", "repos/%s/git/refs" % fork, {"ref": "refs/heads/" + branch, "sha": head})
+    for dest, src in files:
+        cur = api.call("GET", "repos/%s/contents/%s?ref=%s" % (fork, dest, branch))
+        put = {"message": "%s: %s" % (title, dest), "branch": branch, "content": base64.b64encode(open(src, "rb").read()).decode()}
+        if cur:
+            put["sha"] = cur["sha"]
+        api.call("PUT", "repos/%s/contents/%s" % (fork, dest), put)
+        time.sleep(pause)
+    open_prs = api.call("GET", "repos/%s/pulls?head=%s:%s&state=open" % (reg, owner, branch)) or []
+    if open_prs:
+        pr = open_prs[0]
+        api.call("PATCH", "repos/%s/pulls/%d" % (reg, pr["number"]), {"title": title, "body": body})
+        print("publish_entry: %s: pull request %s updated" % (branch, pr.get("html_url")))
+        return pr.get("html_url")
+    try:
+        pr = api.call("POST", "repos/%s/pulls" % reg, {"title": title, "head": branch if direct else "%s:%s" % (me, branch), "base": base, "body": body})
+    except SystemExit as e:
+        if "No commits between" not in str(e):
+            raise
+        print("publish_entry: %s: the registry already holds these files (a re-run after the merge), no pull request" % branch)
+        return None
+    print("publish_entry: %s: %s" % (branch, pr.get("html_url")))
+    return pr.get("html_url")
+
+
+# ---------------------------------------------------------------- the run
+
+def label_of(tags):
+    s = "_".join(tags)
+    return s if len(s) <= 60 else "%s_%d_%s" % (tags[0], len(tags), hashlib.sha256(s.encode()).hexdigest()[:8])
+
+
+def run(cfg, entries, out, env, dry=False, say=print, gh=Gh, pause=None):
+    """Write the files of every bundle to out and send them. env: REGISTRY_APP_ID, REGISTRY_APP_KEY, REGISTRY_TOKEN, REGISTRY_SSH_KEY, REGISTRY_API.
+    Returns (files written without a pull request: bool)."""
+    token, key = env.get("REGISTRY_TOKEN", ""), env.get("REGISTRY_SSH_KEY", "")
+    app_id, app_key = env.get("REGISTRY_APP_ID", ""), env.get("REGISTRY_APP_KEY", "")
+    sender = "" if dry else ("app" if (app_id and app_key) else ("token" if token else ""))
+    steps = plan(entries, sender, key)
+    rapi = env.get("REGISTRY_API", "https://api.github.com")
+    api = me = None
+    if sender == "app":
+        tok, me = app_token(rapi, cfg.registry, app_id, app_key, gh=gh)
+        api = gh(rapi, tok)
+    elif sender:
+        api = gh(rapi, token)
+        me = login(api, cfg.maintainer)
+    os.makedirs(os.path.join(out, "cores"), exist_ok=True)
+    if not key:
+        say("publish_entry: no REGISTRY_SSH_KEY: the entries go unsigned (the registry leaves them for its team)")
+    if api:
+        say("publish_entry: pull requests to %s as %s (%s)" % (cfg.registry, me, "the app, a branch in the registry" if sender == "app" else "a branch in the fork"))
+    failed = []
+    label = label_of(cfg.tags)
+    for s in steps:
+        files = []
+        for cid in s["ids"]:
+            path = os.path.join(out, "cores", cid + ".toml")
+            with open(path, "w") as f:
+                f.write(toml(entries, cid))
+            files.append(("cores/%s.toml" % cid, path))
+            if s["signed"]:
+                files.append(("cores/%s.toml.sig" % cid, sign(path, key)))
+        bad = filerule.check_files([(p, "added") for p, _ in files], lambda rel: open(os.path.join(out, rel), "rb").read())
+        if bad:
+            die("the files of %s break the registry's file rule:\n  %s" % (s["name"], "\n  ".join(safe(b) for b in bad)))
+        say("publish_entry: %s (%s): %s, %s" % (s["name"], " ".join(s["ids"]), "signed" if s["signed"] else "unsigned", "pull request" if s["pull_request"] else "no pull request"))
+        if not api:
+            continue
+        es = [e for e in entries if e["id"] in s["ids"]]
+        title = "%s (%s)" % (", ".join("%s %s" % (i, [e["version"] for e in es if e["id"] == i][0]) for i in s["ids"][:3]) + (" ..." if len(s["ids"]) > 3 else ""), " ".join(cfg.tags))
+        body = "Entries of %s from the release%s %s of %s: %s.%s" % (
+            ", ".join("`%s`" % i for i in s["ids"]), "s" if len(cfg.tags) > 1 else "", ", ".join("`%s`" % t for t in cfg.tags), cfg.release_repository,
+            ", ".join("%s %d bytes sha256 `%s`" % (e["file"], e["size"], e["sha256"]) for e in es), " Signed (namespace %s)." % NAMESPACE if s["signed"] else " Unsigned.")
+        try:
+            pull_request(api, cfg.registry, me, "entry-%s-%s" % (label, s["name"]), title, body, files, pause=pause, direct=(sender == "app"))
+        except SystemExit as e:
+            failed.append("%s: %s" % (s["name"], e))
+            say("publish_entry: %s failed, going on: %s" % (s["name"], e))
+    if failed:
+        die("%d of %d pull requests failed:\n  %s" % (len(failed), len(steps), "\n  ".join(failed)))
+    if not api:
+        say("publish_entry: %d bundles' files written to %s, none opened%s" % (len(steps), out, "" if dry else " (no REGISTRY_APP_KEY or REGISTRY_TOKEN)"))
+        return True
+    return False
+
+
+def gather(cfg, api, work, hosts, say=print):
+    """Read every release, derive the entries and check them against the registry's rules."""
+    entries = []
+    for tag in cfg.tags:
+        d = os.path.join(work, re.sub(r"[^A-Za-z0-9._-]", "_", tag))
+        os.makedirs(d)
+        names = fetch(tag, d, api, with_host=bool(cfg.host_id))
+        entries += derive(cfg, tag, d, names, hosts, say)
+    if not entries:
+        die("%s: no entry results from these releases (no .cor that qualifies%s)" % (" ".join(cfg.tags), ", no .txu" if cfg.host_id else ""))
+    seen = {}
+    for e in entries:
+        k = (e["id"], e["part"])
+        if k in seen:
+            die("%s and %s are both %s for part %s" % (seen[k], e["file"], e["id"], e["part"]))
+        seen[k] = e["file"]
+    check_entries(entries)
+    return entries
+
+
+def need(env, k):
+    if not env.get(k):
+        die("%s is not set" % k)
+    return env[k]
+
+
+def cfg_from_env(env):
+    return Cfg(need(env, "PE_RELEASE"), need(env, "PE_RELEASE_REPOSITORY"), need(env, "PE_PROJECT"), need(env, "PE_MAINTAINER"), env.get("PE_SKIP", ""),
+               env.get("PE_MAINTAINED", ""), env.get("PE_HOST_ID", ""), env.get("PE_HOST_NAME", ""), need(env, "REGISTRY"))
+
+
+def main(env=None):
+    env = os.environ if env is None else env
+    cfg = cfg_from_env(env)
+    dry = env.get("PE_DRY_RUN", "") == "true"
+    try:
+        hosts, errs = hookscheck.free_hosts(open(os.path.join(ROOT, "free-sources.toml"), encoding="utf-8").read())
+    except OSError as e:
+        die("free-sources.toml: %s" % e)
+    if errs:
+        die("; ".join(errs))
+    api = Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
+    with tempfile.TemporaryDirectory() as td:
+        entries = gather(cfg, api, os.path.join(td, "rel"), hosts)
+        keep = bool(dry) or not ((env.get("REGISTRY_APP_ID") and env.get("REGISTRY_APP_KEY")) or env.get("REGISTRY_TOKEN"))
+        out = (env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-out")) if keep else os.path.join(td, "out")
+        files_only = run(cfg, entries, out, env, dry=dry)
+    gho = env.get("GITHUB_OUTPUT")
+    if gho:
+        with open(gho, "a") as f:
+            f.write("files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
+    if files_only and not dry and env.get("GITHUB_ACTIONS"):
+        print("::warning::registry: no REGISTRY_APP_KEY or REGISTRY_TOKEN, no pull request opened for %s; the files are in the artifact registry-entries" % safe(" ".join(cfg.tags)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
