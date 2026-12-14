@@ -14,3 +14,10 @@ Source commit 58413e5e60a38099c51db2065d74753714fbe003 (last change of that file
 sha256 9c8cfc85006dc7935cd443d90d80a3922a8106f83c15a16be04acda10581feca  host.toml
 tests/data/desc_keys.hex: MultiCore's tests/coreapp/golden/desc_keys.toml compiled with MultiCore's descrec (descrec.compile_text, as
 tests/coreapp/gen_bundle.py does; 1027 bytes, hex), the fixture of a description with windows. The descrec above compiles the same bytes.
+
+Also vendored, unchanged (publish-entry, T239.4.5 D13): txu_pack.py, trx_pkg.py, from the MultiCore tree (tools/), worktree t23945 at bf5d8f88c507c947abb34a52077d01c54dd6aab4
+(last change of both files: 43217a8bb091336a325df2cdeed38a9970df1cab).
+sha256 0f9c04d5788cc289460e8e1dc475d0ffc268604f130502b31aee08819d8e004f  txu_pack.py
+sha256 f930e21ba5853fbb23066893c71721f0118974c6e22f875919fe89ea86a4b827  trx_pkg.py
+tools/publish_entry.py reads the host entry's version and IDCODE with txu_pack.parse/verify and cor_pack.scan_config; the packing half of txu_pack is not called (it imports trx_pkg, so both are here).
+Renew: copy the two files, write the new commit and hashes here.
