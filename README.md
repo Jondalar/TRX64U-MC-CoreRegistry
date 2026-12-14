@@ -15,6 +15,8 @@ The organization's members (Alex, Mike, Rick) run the registry as a team; host e
 | Name | Id | Maintainer | State | Repository | t50 | t100 |
 |---|---|---|---|---|---|---|
 | Example | `example` | [Jondalar](https://github.com/Jondalar) | experimental | [trx64-mc/core-example](https://github.com/trx64-mc/core-example) | 0.1.3 | - |
+| Game Boy | `gameboy` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MC-GameBoy](https://github.com/Jondalar/TRX64U-MC-GameBoy) | 0.2.0 | - |
+| Game Boy Advance | `gba` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MC-GameBoy](https://github.com/Jondalar/TRX64U-MC-GameBoy) | 0.2.0 | - |
 
 Index files (release `index`): [index-t50.json](https://github.com/trx64-mc/registry/releases/download/index/index-t50.json), [index-t100.json](https://github.com/trx64-mc/registry/releases/download/index/index-t100.json)
 
