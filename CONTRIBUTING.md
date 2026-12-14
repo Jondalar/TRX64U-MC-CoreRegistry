@@ -6,3 +6,4 @@
 - The registry holds text. No `.cor`, `.txu`, `.cfw`, `.ue2`, ROM or disk image: the file is a release asset of any GitHub release (`https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`); `repository` in the entry is only the project page the README links.
 - A ROM `fetch` in an install hook may name only a host of `free-sources.toml`.
 - Changes to `tools/`, `tests/`, `.github/`, `maintainers.toml`, `free-sources.toml` and every `host-*` entry stay Alex's (code owner approval). Run `python3 -I -m unittest` first.
+- Let your release workflow publish the entry: call `.github/workflows/publish-entry.yml` of this repository after your release (README, "Publish from your release workflow"; register as a maintainer first with the example core's register script). It derives the entries from the release's files, signs core entries with your key and opens the pull requests.
