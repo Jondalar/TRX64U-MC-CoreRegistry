@@ -58,6 +58,97 @@ When the checks are green, the signature verifies, only your cores change and no
 The pull request may come from a GitHub App instead of your account: `maintainers.toml` then lists the App's bot login (`<slug>[bot]`, slug in lower case, digits and single hyphens)
 as `login`, with `person` = your GitHub login. The entry's `maintainer` stays that person; the signature is checked against the key in the table.
 
+### Publish from your release workflow
+
+One reusable workflow does it for every core repository: `.github/workflows/publish-entry.yml` of this repository. After your release is published, call it. It reads the
+published release over the public API (read-only; a draft or a missing `SHA256SUMS` stops), downloads every `.cor` and checks it against GitHub's digest and `SHA256SUMS`
+(every other asset is ignored), and writes `cores/<id>.toml` from the files: id, name, version and IDCODE from the `.cor` manifest, the part (`t50`/`t100`) from the IDCODE,
+the URL, size and SHA-256 from the asset. Every `.cor` passes this repository's own checks (`tools/entry.py`, `tools/urlrule.py`, the `.cor` and hooks check of the pull
+request check) before a pull request is opened, so a pull request the checks would refuse is never sent. A `.cor` without `id` or `idcode` in its manifest (a partial core)
+gets no entry. A `.cor` version that is not SemVer is an error: every `.cor` carries a SemVer version, `x.y.z` on a release tag, else `x.y.z-dev+<sha8>`. A release that gives no entry is red.
+Core entries are signed with `REGISTRY_SSH_KEY`, a host entry never. Core entries go in pull requests of at most 10, each host entry in its own (branch `entry-<release>-<bundle>`;
+an open pull request is reused; a re-run after the merge opens nothing).
+
+Register as a maintainer first: the example core's register script (`trx64-mc/core-example`) makes the signing key and the token and puts you into `maintainers.toml` by a
+pull request, so the signed pull requests merge by themselves. Without a key the pull requests are unsigned and the team merges them.
+
+Inputs (strings, except `dry-run`):
+
+| Input | Default | |
+|---|---|---|
+| `release` | required | tag of the published release; several tags separated by spaces give one call for a repository with a release per core |
+| `release-repository` | the caller's repository | where that release is |
+| `project` | the caller's repository | the entries' `repository`, the project page |
+| `maintainer` | the caller's repository owner | the person the entries name |
+| `skip` | none | core ids to leave out, separated by spaces |
+| `maintained` | none | ids whose state is `maintained`; every other id is `experimental` |
+| `host-id`, `host-name` | none | set: a `.txu` of the release gives one host entry with that id (it starts `host-`) and name; a host version that is not SemVer gets no host entry |
+| `app-id` | none | the GitHub App's id, from the caller's variable (`vars` cannot be passed as secrets) |
+| `dry-run` | `false` | write the files as the artifact `registry-entries` and open nothing |
+
+Secrets, all optional: `REGISTRY_APP_KEY`, `REGISTRY_TOKEN`, `REGISTRY_SSH_KEY`. A caller under another owner cannot use `secrets: inherit`: pass them by name, as below.
+Sender, first match: `app-id` with `REGISTRY_APP_KEY` (an installation token for this repository alone; the branch goes into this repository, the author is `<slug>[bot]`);
+else `REGISTRY_TOKEN`, a classic token with the scope `public_repo` (a fork of this repository in your account receives the branch; the token's login must equal `maintainer`);
+else the files are the artifact `registry-entries`, a `::warning::` and the job stays green.
+
+Pin the call to a commit: `uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>`. The workflow checks out its own code at that same commit
+(`job.workflow_repository`, `job.workflow_sha`), so the pin fixes the tools too. The registry published to is the repository that holds the called workflow: a copy under another owner publishes to itself.
+The runner needs only `python3`, `openssl` and `ssh-keygen` (`ubuntu-latest`, no container).
+
+A single-core repository with its own releases:
+
+```yaml
+  registry:
+    needs: release                     # the job that publishes the release
+    permissions:
+      contents: read
+    uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>
+    with:
+      release: ${{ needs.release.outputs.tag }}
+      maintained: mycore               # omit while the core is experimental
+    secrets:
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+      REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+```
+
+MultiCore: the release is in another repository, two ids are published by someone else, one host entry, the organization's app:
+
+```yaml
+  registry:
+    needs: prerelease
+    permissions:
+      contents: read
+    uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>
+    with:
+      release: ${{ needs.prerelease.outputs.tag }}
+      release-repository: Jondalar/trx64mc-builds
+      project: Jondalar/TRX64U-MultiCore
+      maintainer: Jondalar
+      skip: trx64u trx64uk
+      maintained: c64 vic20
+      host-id: host-multicore
+      host-name: TRX64U MultiCore host
+      app-id: ${{ vars.REGISTRY_APP_ID }}
+    secrets:
+      REGISTRY_APP_KEY: ${{ secrets.REGISTRY_APP_KEY }}
+      REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+```
+
+An outside maintainer with a personal token (the example core's register script sets both secrets for you):
+
+```yaml
+  registry:
+    needs: release
+    permissions:
+      contents: read
+    uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>
+    with:
+      release: ${{ needs.release.outputs.tag }}
+    secrets:
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+      REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+```
+
 ## Run the checks and tests locally
 
 ```
