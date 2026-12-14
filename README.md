@@ -15,7 +15,6 @@ The registry holds no `.cor` and builds nothing: the maintainer builds his core 
 |---|---|---|---|---|---|---|
 | Example | `example` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MC-CoreExample](https://github.com/Jondalar/TRX64U-MC-CoreExample) | 0.1.3 | - |
 
-Index files (release `index`): [index-t50.json](https://github.com/Jondalar/TRX64U-MC-CoreRegistry/releases/download/index/index-t50.json), [index-t100.json](https://github.com/Jondalar/TRX64U-MC-CoreRegistry/releases/download/index/index-t100.json)
 
 <!-- cores:end -->
 
