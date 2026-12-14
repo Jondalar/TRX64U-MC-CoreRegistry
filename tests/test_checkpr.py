@@ -11,6 +11,9 @@ from tests.fixtures import entry_text, make_cor
 HOOK_BAD = '[[step]]\ndo = "write"\npath = "../x"\ntext = "x"\n'
 
 
+FULL = {"draft": False, "prerelease": False}
+
+
 class CheckPrTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -33,7 +36,7 @@ class CheckPrTest(unittest.TestCase):
         t.update(mutate or {})
         self.put("cores/demo.toml", entry_text(parts={part: t}))
         files = files or [("cores/demo.toml", "added")]
-        return checkpr.check(self.head, self.base, files, fetch=lambda u: cor, **kw)
+        return checkpr.check(self.head, self.base, files, fetch=lambda u: cor, **dict({"release": lambda o, r, t: FULL}, **kw))
 
     def test_pass(self):
         self.assertEqual(self.run_pr(make_cor()), [])
@@ -116,6 +119,27 @@ class CheckPrTest(unittest.TestCase):
         errs = checkpr.check(self.head, self.base, [("cores/link.toml", "added")], offline=True)
         self.assertTrue(any("symbolic link" in e for e in errs), errs)
 
+    def test_pre_release_refused(self):
+        errs = self.run_pr(make_cor(), release=lambda o, r, t: {"draft": False, "prerelease": True})
+        self.assertEqual(len(errs), 1)
+        self.assertIn("demo: v1 is a pre-release (or draft); the registry takes full releases only", errs[0])
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_draft_refused(self):
+        errs = self.run_pr(make_cor(), release=lambda o, r, t: {"draft": True, "prerelease": False})
+        self.assertIn("is a pre-release (or draft)", errs[0])
+
+    def test_missing_release_refused(self):
+        errs = self.run_pr(make_cor(), release=lambda o, r, t: None)
+        self.assertIn("no published release", errs[0])
+
+    def test_full_release_asked_with_owner_repo_tag(self):
+        seen = []
+        self.assertEqual(self.run_pr(make_cor(), release=lambda o, r, t: seen.append((o, r, t)) or FULL), [])
+        self.assertEqual(seen, [("alice", "demo", "v1")])
+
+    def test_untouched_entry_not_looked_up(self):
+        self.put("cores/other.toml", entry_text(cid="other", repo="alice/other", parts={"t50": {}}))
+        seen = []
+        cor = make_cor()
+        self.run_pr(cor, release=lambda o, r, t: seen.append(r) or FULL)
+        self.assertEqual(seen, ["demo"])

@@ -17,7 +17,7 @@ every setting comes from the environment (the workflow passes the caller's input
   OUT_DIR                where the files go when no pull request is opened (default ./registry-out)
   REGISTRY_API, RELEASES_API   API bases (tests)
 
-1. Every release must be published (not a draft) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
+1. Every release must be a published full release (not a draft, not a pre-release) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
    digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
 2. The entries come from the files: the .cor manifest gives id, name, version, IDCODE; the part is t50 or t100 from the IDCODE; url, size and sha256 from the asset. Each
    .cor passes the registry's own .cor check (tools/corcheck.py: manifest against the bitstream's IDCODE, id, version, part), its hooks check and tools/entry.py and
@@ -177,13 +177,13 @@ def wanted(name, with_host):
 
 def fetch(tag, d, api, with_host=False):
     """SHA256SUMS and every .cor (and .txu) of the published release `tag` into d, each compared with GitHub's digest and with SHA256SUMS. Returns the file names.
-    A draft, a missing SHA256SUMS, a mismatch or a file SHA256SUMS does not list: stop."""
+    A draft, a pre-release, a missing SHA256SUMS, a mismatch or a file SHA256SUMS does not list: stop."""
     try:
         rel = api.release(tag)
     except FetchError as e:
         die(str(e))
-    if rel.get("draft"):
-        die("%s is a draft, not a published release" % tag)
+    if rel.get("draft") or rel.get("prerelease"):
+        die("%s is a pre-release (or draft); the registry takes full releases only" % tag)
     assets = {a["name"]: a for a in rel.get("assets", [])}
     if "SHA256SUMS" not in assets:
         die("%s has no SHA256SUMS" % tag)
