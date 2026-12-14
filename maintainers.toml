@@ -3,7 +3,7 @@
 # The person's release workflow signs each entry (`ssh-keygen -Y sign -n trx64u-mc-registry`), and the registry workflow
 # merges a signed pull request that changes only the cores listed here. Taking the table out ends it.
 # `login` is the author of the pull request: a person, or a GitHub App's bot login (`<slug>[bot]`; slug in lower case, digits, single hyphens).
-# `person` (required for a bot, optional otherwise) is the human GitHub login that the entries name as `maintainer`.
+# `person` (required for a bot login, else absent or equal to `login`) is the human GitHub login that the entries name as `maintainer`.
 #
 # [[maintainer]]
 # login = "github-login"

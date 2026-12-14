@@ -30,6 +30,9 @@ def parse_maintainers(text):
                 or not sigverify.key_ok(key):
             errs.append("maintainers.toml: maintainer %d needs login, cores (list of ids) and a public key (a bot login also needs person, the human login of the entries)" % (i + 1))
             continue
+        if entrymod.LOGIN_RE.fullmatch(login) and person.lower() != login.lower():
+            errs.append("maintainers.toml: maintainer %d: person belongs to a bot login only; a person's table names no other person" % (i + 1))
+            continue
         if login.lower() in out:
             errs.append("maintainers.toml: login %s twice" % login)
             continue

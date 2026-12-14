@@ -188,6 +188,16 @@ class BotLoginTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+    def test_a_person_table_names_no_other_person(self):
+        """A human login's table with person = someone else would let one maintainer merge another's core: refused."""
+        good = '[[maintainer]]\nlogin = "alice"\nperson = "alice"\ncores = ["a"]\nkey = "%s"\n' % self.pub
+        bad = '[[maintainer]]\nlogin = "alice"\nperson = "bob"\ncores = ["a"]\nkey = "%s"\n' % self.pub
+        m, errs = mergepolicy.parse_maintainers(good)
+        self.assertEqual((errs, m["alice"]["person"]), ([], "alice"))
+        m, errs = mergepolicy.parse_maintainers(bad)
+        self.assertEqual(m, {})
+        self.assertTrue(any("person belongs to a bot login only" in e for e in errs), errs)
+
     def table(self, login, person=None):
         return '[[maintainer]]\nlogin = "%s"\n%scores = ["demo"]\nkey = "%s"\n' % (login, 'person = "%s"\n' % person if person else "", self.pub)
 
