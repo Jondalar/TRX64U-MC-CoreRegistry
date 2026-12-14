@@ -21,8 +21,7 @@ every setting comes from the environment (the workflow passes the caller's input
    digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
 2. The entries come from the files: the .cor manifest gives id, name, version, IDCODE; the part is t50 or t100 from the IDCODE; url, size and sha256 from the asset. Each
    .cor passes the registry's own .cor check (tools/corcheck.py: manifest against the bitstream's IDCODE, id, version, part), its hooks check and tools/entry.py and
-   tools/urlrule.py, so no pull request is opened that the registry's checks would refuse. No entry for a skipped id, a manifest without id or idcode, or a version
-   that is not SemVer (each with a log line). No entry at all: red.
+   tools/urlrule.py, so no pull request is opened that the registry's checks would refuse. No entry (a log line each) for a skipped id or a manifest without id or idcode. A .cor version that is not SemVer is an error. No entry at all: red.
 3. Pull requests: the core ids in bundles of at most 10, each host entry alone; branch entry-<release>-<bundle>; an open pull request of the head is reused; a re-run after
    the merge opens nothing; a failed bundle does not stop the others and the run ends red with the list.
 4. Without app and token the files are written to OUT_DIR and the run is green with a ::warning::.
@@ -239,7 +238,8 @@ def entry_of(cfg, tag, path, kind, cid, name, state, version, part, idcode):
 def cor_entry(cfg, tag, path, hosts, say):
     """The entry of one .cor, or None with a log line; die when the file fails the registry's own check."""
     n = os.path.basename(path)
-    blob = open(path, "rb").read()
+    with open(path, "rb") as f:
+        blob = f.read()
     try:
         recs = corhooks.split(blob)
         m = json.loads(recs[0][1]) if recs and recs[0][0] == 1 else {}
@@ -254,8 +254,7 @@ def cor_entry(cfg, tag, path, hosts, say):
         return None
     version = m.get("version")
     if not isinstance(version, str) or not entrymod.SEMVER_RE.fullmatch(version):
-        say("publish_entry: %s: version %r is not SemVer, no entry" % (n, safe(version)))
-        return None
+        die("%s: version %r is not SemVer (%s): every .cor carries a SemVer version: x.y.z on a release tag, else x.y.z-dev+<sha8>" % (n, safe(version), entrymod.SEMVER_RE.pattern))
     part = part_of_idcode(m["idcode"])
     if part is None:
         die("%s: manifest IDCODE %s is neither the XC7A50T nor the XC7A100T" % (n, safe(m["idcode"])))
@@ -269,7 +268,8 @@ def cor_entry(cfg, tag, path, hosts, say):
 
 def txu_entry(cfg, tag, path, say):
     n = os.path.basename(path)
-    blob = open(path, "rb").read()
+    with open(path, "rb") as f:
+        blob = f.read()
     try:
         m = T.parse(blob)
         T.verify(blob, m)
@@ -435,6 +435,11 @@ def login(api, maintainer):
     return me
 
 
+def _read(p):
+    with open(p, "rb") as f:
+        return f.read()
+
+
 def pull_request(api, reg, me, branch, title, body, files, pause=None, direct=False):
     """One pull request: a branch from the registry's head, the files, the pull request (an open one for the same head is reused). direct (the app): the branch is
     in the registry itself and the head is the bare branch; else the branch is in the fork of `me` and the head is me:branch."""
@@ -459,7 +464,7 @@ def pull_request(api, reg, me, branch, title, body, files, pause=None, direct=Fa
         api.call("POST", "repos/%s/git/refs" % fork, {"ref": "refs/heads/" + branch, "sha": head})
     for dest, src in files:
         cur = api.call("GET", "repos/%s/contents/%s?ref=%s" % (fork, dest, branch))
-        put = {"message": "%s: %s" % (title, dest), "branch": branch, "content": base64.b64encode(open(src, "rb").read()).decode()}
+        put = {"message": "%s: %s" % (title, dest), "branch": branch, "content": base64.b64encode(_read(src)).decode()}
         if cur:
             put["sha"] = cur["sha"]
         api.call("PUT", "repos/%s/contents/%s" % (fork, dest), put)
@@ -519,7 +524,7 @@ def run(cfg, entries, out, env, dry=False, say=print, gh=Gh, pause=None):
             files.append(("cores/%s.toml" % cid, path))
             if s["signed"]:
                 files.append(("cores/%s.toml.sig" % cid, sign(path, key)))
-        bad = filerule.check_files([(p, "added") for p, _ in files], lambda rel: open(os.path.join(out, rel), "rb").read())
+        bad = filerule.check_files([(p, "added") for p, _ in files], lambda rel: _read(os.path.join(out, rel)))
         if bad:
             die("the files of %s break the registry's file rule:\n  %s" % (s["name"], "\n  ".join(safe(b) for b in bad)))
         say("publish_entry: %s (%s): %s, %s" % (s["name"], " ".join(s["ids"]), "signed" if s["signed"] else "unsigned", "pull request" if s["pull_request"] else "no pull request"))
