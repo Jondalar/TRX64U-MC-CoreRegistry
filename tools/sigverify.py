@@ -4,10 +4,10 @@ import subprocess
 import tempfile
 import os
 
-from common import MAX_SIG, SIG_NAMESPACE
+from common import BOT_PAT, MAX_SIG, SIG_NAMESPACE
 
 KEY_RE = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+(?: [^\r\n]*)?$")
-LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}|" + BOT_PAT)
 
 
 ARMOR_RE = re.compile(rb"-----BEGIN SSH SIGNATURE-----\n(?:[A-Za-z0-9+/=]{1,76}\n){1,40}-----END SSH SIGNATURE-----\n?")

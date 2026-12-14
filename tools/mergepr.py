@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Way 2 (T239.4 D13), the decision only: reads the facts, asks mergepolicy, writes `merge=true` or `merge=false` to --output (a $GITHUB_OUTPUT file).
 The merge itself is a separate workflow job with the write token (`gh pr merge --squash --match-head-commit`); this script holds no token.
-A pull request that waits for Alex ends with exit 0 and the reasons printed.
+A pull request that waits for the team ends with exit 0 and the reasons printed.
 Usage: mergepr.py --head DIR --base DIR --files changed.json --author LOGIN --base-ref REF --default-branch REF [--output FILE] [--checks-red]"""
 import argparse
 import json
@@ -65,7 +65,7 @@ def main(argv=None):
     if ok:
         print("MERGE by %s" % safe(a.author))
     else:
-        print("WAIT for Alex:")
+        print("WAIT for review:")
         for w in why:
             print("  - " + safe(w))
     if a.output:

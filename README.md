@@ -3,7 +3,8 @@
 One TOML entry per core in `cores/`. On every push to the default branch CI builds one index per FPGA part (`index-t50.json`,
 `index-t100.json`) and publishes both as assets of the release `index` of this repository. The MultiCore host reads the index of its part
 and installs a core from the release asset the entry names; the SHA-256 in the index is what the board trusts.
-The registry holds no `.cor` and builds nothing: the maintainer builds his core and publishes it as a release asset of his own repository.
+The registry holds no `.cor` and builds nothing: the maintainer builds his core and publishes it as a release asset of a GitHub release.
+The organization's members (Alex, Mike, Rick) run the registry as a team; host entries, the trust lists, the scripts and the workflows stay Alex's.
 
 ## Cores
 
@@ -20,7 +21,7 @@ Index files (release `index`): [index-t50.json](https://github.com/trx64-mc/regi
 <!-- cores:end -->
 
 State: `maintained` (the maintainer keeps it up), `experimental` (published, no maintenance promised), `orphaned` (anyone may take it over
-by a pull request that changes `maintainer`; Alex merges it).
+by a pull request that changes `maintainer`; the team merges it).
 
 ## Publish a core
 
@@ -32,7 +33,7 @@ name = "Example"
 kind = "core"                  # "host" only for host updates (id starts host-, Alex's)
 state = "experimental"         # maintained | experimental | orphaned
 maintainer = "github-login"    # one person
-repository = "owner/repo"      # the repository the .cor is released from
+repository = "owner/repo"      # the project page: the README links it; the file need not lie there
 
 [t50]                          # and/or [t100]: one table per FPGA part
 version = "0.1.3"              # SemVer, equal to the .cor manifest
@@ -42,16 +43,20 @@ sha256 = "<64 hex of the file>"
 idcode = "0362c093"            # 50T 0362c093, 100T 03631093
 ```
 
-The URL must be a release asset of `repository`; `.cfw` and `.ue2` files are not accepted (a tag containing `/` is not supported). An entry file is at most 4 KiB, a `.sig` file at most 2 KiB, a pull request changes at most 10 entries. A pull request that adds a binary file is refused.
+The URL must be exactly `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`, a release asset of any GitHub repository; it is not compared with `repository`. `.cfw` and `.ue2` files are not accepted, and the extension must fit the kind (`.cor`, `.txu` for host) (a tag containing `/` is not supported). An entry file is at most 4 KiB, a `.sig` file at most 2 KiB, a pull request changes at most 10 entries. A pull request that adds a binary file is refused.
 
 **Way 1, pull request.** Open a pull request with your entry. The check downloads the file, compares size and SHA-256, runs `cor_pack.py check`
 on it (id, version and part against the manifest), reads its install hooks (every path inside the core's folder, a ROM `fetch` URL only from a host
-in `free-sources.toml`), and Alex reviews and merges.
+in `free-sources.toml`), and the team reviews and merges. An entry of the kind `host`, `maintainers.toml` and `free-sources.toml` need Alex's approval (code owner).
+To take over an orphaned core, open a pull request that changes `maintainer` (and `state`); the team merges it.
 
 **Way 2, signed entry.** Alex adds your public SSH key and your core ids to `maintainers.toml` once. Your release workflow writes the entry, signs it
 with `ssh-keygen -Y sign -f <key> -n trx64u-mc-registry cores/<id>.toml` (that writes `cores/<id>.toml.sig`) and opens the pull request from your account.
 When the checks are green, the signature verifies, only your cores change and none is of the kind `host`, the workflow merges it by itself.
 `maintainers.toml`, `free-sources.toml`, the scripts and the workflows are always Alex's.
+
+The pull request may come from a GitHub App instead of your account: `maintainers.toml` then lists the App's bot login (`<slug>[bot]`, slug in lower case, digits and single hyphens)
+as `login`, with `person` = your GitHub login. The entry's `maintainer` stays that person; the signature is checked against the key in the table.
 
 ## Run the checks and tests locally
 

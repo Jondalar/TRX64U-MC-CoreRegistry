@@ -34,7 +34,7 @@ def _check_entry(p, d, hosts, fetch, offline):
     for part in entrymod.parts_of(d):
         t = d[part]
         where = "%s [%s]" % (p, part)
-        ue = urlrule.check(t["url"], d["repository"], d["kind"])
+        ue = urlrule.check(t["url"], d["kind"])
         errs += ["%s: %s" % (where, x) for x in ue]
         if ue or offline:
             continue
