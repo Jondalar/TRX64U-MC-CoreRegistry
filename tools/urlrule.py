@@ -10,6 +10,12 @@ FORBIDDEN_EXT = (".cfw", ".ue2")
 EXT_OF_KIND = {"core": ".cor", "host": ".txu"}
 
 
+def release_of(url):
+    """(owner, repo, tag) of a url that passes check(), else None."""
+    m = URL_RE.fullmatch(url) if isinstance(url, str) else None
+    return (m.group(1), m.group(2), m.group(3)) if m else None
+
+
 def check(url, kind="core"):
     """Error lines for `url`, empty = pass."""
     if not isinstance(url, str):

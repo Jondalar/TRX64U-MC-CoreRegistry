@@ -15,6 +15,7 @@ import download  # noqa: E402
 import entry as entrymod  # noqa: E402
 import filerule  # noqa: E402
 import hookscheck  # noqa: E402
+import releasecheck  # noqa: E402
 import urlrule  # noqa: E402
 from common import MAX_ENTRIES_PER_PR, RegError, safe  # noqa: E402
 
@@ -29,7 +30,7 @@ def _read(root, rel):
         return f.read()
 
 
-def _check_entry(p, d, hosts, fetch, offline):
+def _check_entry(p, d, hosts, fetch, offline, release):
     errs = []
     for part in entrymod.parts_of(d):
         t = d[part]
@@ -37,6 +38,14 @@ def _check_entry(p, d, hosts, fetch, offline):
         ue = urlrule.check(t["url"], d["kind"])
         errs += ["%s: %s" % (where, x) for x in ue]
         if ue or offline:
+            continue
+        owner, repo, tag = urlrule.release_of(t["url"])
+        try:
+            re_ = releasecheck.check(d["id"], owner, repo, tag, release)
+        except RegError as ex:
+            re_ = ["%s: %s" % (d["id"], ex)]
+        errs += ["%s: %s" % (where, x) for x in re_]
+        if re_:
             continue
         try:
             data = fetch(t["url"])
@@ -53,7 +62,7 @@ def _check_entry(p, d, hosts, fetch, offline):
     return errs
 
 
-def check(head, base, files, fetch=download.fetch, offline=False):
+def check(head, base, files, fetch=download.fetch, offline=False, release=releasecheck.lookup):
     """Error lines for the pull request: files = [(path, status)]. Findings are plain text; the caller escapes them for the log."""
     if not files:
         return ["the pull request lists no changed file (a failed file list is not a green check)"]
@@ -109,7 +118,7 @@ def check(head, base, files, fetch=download.fetch, offline=False):
         if d is None:
             continue
         try:
-            errs += _check_entry(p, d, hosts, fetch, offline)
+            errs += _check_entry(p, d, hosts, fetch, offline, release)
         except Exception as ex:      # fail closed: a crash is a finding, never a green check
             errs.append("%s: internal error while checking (%s: %s)" % (p, type(ex).__name__, str(ex)[:120]))
     return errs
@@ -120,7 +129,7 @@ def main(argv=None):
     ap.add_argument("--head", required=True)
     ap.add_argument("--base", required=True)
     ap.add_argument("--files", required=True)
-    ap.add_argument("--offline", action="store_true", help="no downloads (S3, S5, S6 skipped)")
+    ap.add_argument("--offline", action="store_true", help="no downloads, no release lookup (S3, S5, S6 skipped)")
     a = ap.parse_args(argv)
     try:
         with open(a.files) as f:
