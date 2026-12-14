@@ -1,0 +1,104 @@
+# A core repository calls this after its release is published: the release's files become registry entries and pull requests (T239.4.5 D13).
+# The logic is tools/publish_entry.py of this repository; the workflow checks out the code of the very commit the caller pinned
+# (`uses: <owner>/<registry>/.github/workflows/publish-entry.yml@<ref>`): job.workflow_repository and job.workflow_sha name the called workflow's own
+# repository and commit (GitHub's contexts reference, "job context"). The registry published to is that repository, so a copy under another owner publishes to itself.
+# Every input reaches the script through env, never through the command line.
+name: publish-entry
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: "Tag of the published release to publish; several tags separated by spaces (one call for a repository that makes a release per core)"
+        type: string
+        required: true
+      release-repository:
+        description: "owner/name that holds the release (default: the caller's repository)"
+        type: string
+        default: ""
+      project:
+        description: "owner/name, the entries' repository: the project page (default: the caller's repository)"
+        type: string
+        default: ""
+      maintainer:
+        description: "The person the entries name (default: the caller's repository owner)"
+        type: string
+        default: ""
+      skip:
+        description: "Core ids to leave out, separated by spaces"
+        type: string
+        default: ""
+      maintained:
+        description: "Core ids whose state is maintained, separated by spaces; every other id is experimental"
+        type: string
+        default: ""
+      host-id:
+        description: "When set, a .txu of the release gives one host entry with this id (it must start with host-)"
+        type: string
+        default: ""
+      host-name:
+        description: "The host entry's name (required with host-id)"
+        type: string
+        default: ""
+      app-id:
+        description: "The GitHub App's id, from the caller's variable (vars do not travel as secrets)"
+        type: string
+        default: ""
+      dry-run:
+        description: "Write the files as an artifact and open nothing"
+        type: boolean
+        default: false
+    secrets:
+      REGISTRY_APP_KEY:
+        description: "The GitHub App's private key (PEM); with app-id the pull requests come from the app"
+        required: false
+      REGISTRY_TOKEN:
+        description: "A classic token (scope public_repo) of the maintainer's account; the branch goes into his fork"
+        required: false
+      REGISTRY_SSH_KEY:
+        description: "The private SSH key that signs core entries (its public half is in maintainers.toml)"
+        required: false
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: The registry's code at the commit the caller pinned
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: registry
+          persist-credentials: false
+      - name: Entries and pull requests
+        id: publish
+        env:
+          PE_RELEASE: ${{ inputs.release }}
+          PE_RELEASE_REPOSITORY: ${{ inputs.release-repository || github.repository }}
+          PE_PROJECT: ${{ inputs.project || github.repository }}
+          PE_MAINTAINER: ${{ inputs.maintainer || github.repository_owner }}
+          PE_SKIP: ${{ inputs.skip }}
+          PE_MAINTAINED: ${{ inputs.maintained }}
+          PE_HOST_ID: ${{ inputs.host-id }}
+          PE_HOST_NAME: ${{ inputs.host-name }}
+          PE_DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
+          REGISTRY: ${{ job.workflow_repository }}
+          REGISTRY_APP_ID: ${{ inputs.app-id }}
+          REGISTRY_APP_KEY: ${{ secrets.REGISTRY_APP_KEY }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          OUT_DIR: ${{ runner.temp }}/registry-entries
+        run: python3 -I registry/tools/publish_entry.py
+      - name: The files, when no pull request was opened
+        if: always() && steps.publish.outputs.files-only == 'true'
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: registry-entries
+          path: ${{ steps.publish.outputs.out-dir }}
+          if-no-files-found: error
