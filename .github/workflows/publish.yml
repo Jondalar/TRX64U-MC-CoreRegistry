@@ -43,11 +43,23 @@ jobs:
             [ -z "$old" ] || gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$new" -f name="$f" >/dev/null
           done
+      # main takes changes only by pull request (ruleset "main"); its one bypass is the repository's deploy keys, and this step pushes with the
+      # deploy key in README_DEPLOY_KEY (GitHub cannot list its own Actions app as a bypass). A deploy key push starts this workflow once more;
+      # that run finds the README unchanged and commits nothing.
       - name: Commit the README
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          README_DEPLOY_KEY: ${{ secrets.README_DEPLOY_KEY }}
         run: |
           if ! git diff --quiet README.md; then
+            [ -n "$README_DEPLOY_KEY" ] || { echo "::error::secret README_DEPLOY_KEY is missing: the README cannot pass the pull-request rule of main"; exit 1; }
+            install -d -m 700 "$RUNNER_TEMP/ssh"
+            printf '%s\n' "$README_DEPLOY_KEY" > "$RUNNER_TEMP/ssh/key"
+            chmod 600 "$RUNNER_TEMP/ssh/key"
+            curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/ssh/known_hosts"
+            [ -s "$RUNNER_TEMP/ssh/known_hosts" ] || { echo "::error::no SSH host keys of github.com from api.github.com/meta"; exit 1; }
+            export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/ssh/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts"
+            git remote set-url origin "git@github.com:$GITHUB_REPOSITORY.git"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add README.md
