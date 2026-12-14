@@ -79,7 +79,7 @@ Inputs (strings, except `dry-run`):
 | `release` | required | tag of the published release; several tags separated by spaces give one call for a repository with a release per core |
 | `release-repository` | the caller's repository | where that release is |
 | `project` | the caller's repository | the entries' `repository`, the project page |
-| `maintainer` | the caller's repository owner | the person the entries name |
+| `maintainer` | the caller's repository owner | the person the entries name; for a repository owned by an organization pass `maintainer: <person>`, else the owner is no person in `maintainers.toml` and every pull request waits for the team |
 | `skip` | none | core ids to leave out, separated by spaces |
 | `maintained` | none | ids whose state is `maintained`; every other id is `experimental` |
 | `host-id`, `host-name` | none | set: a `.txu` of the release gives one host entry with that id (it starts `host-`) and name; a host version that is not SemVer gets no host entry |

@@ -392,7 +392,7 @@ class Send(Base):
         tok, actor = P.app_token("https://api", "trx64-mc/registry", "6219890", open(pem).read(), gh=AppGh)
         self.assertEqual((tok, actor), ("ghs_test", "trx64-mc-publisher[bot]"))
         post = [c for c in calls if c[0] == "POST"][0]
-        self.assertEqual((post[1], post[2]), ("app/installations/42/access_tokens", {"repositories": ["registry"]}))
+        self.assertEqual((post[1], post[2]), ("app/installations/42/access_tokens", {"repositories": ["registry"], "permissions": {"contents": "write", "pull_requests": "write"}}))
         self.assertTrue(post[3].count(".") == 2)
 
     @needs_ssl
@@ -515,6 +515,48 @@ class Send(Base):
         self.assertIn("cores-1", str(c.exception))
         opened = [c[2]["head"] for c in made[0].calls if c[0] == "POST" and c[1] == "repos/reg/r/pulls"]
         self.assertEqual(opened, ["me:entry-v1.0.0-cores-2"])      # cores-1 was attempted and failed, cores-2 went on
+
+    def test_the_registry_api_retries_a_dropped_connection_and_then_stops_with_a_message(self):
+        import urllib.error
+        import urllib.request
+        n = []
+
+        def boom(req, timeout=0):
+            n.append(1)
+            raise urllib.error.URLError("reset")
+        real = urllib.request.urlopen
+        urllib.request.urlopen = boom
+        os.environ["FETCH_RETRY_WAIT"] = "0"
+        self.addCleanup(setattr, urllib.request, "urlopen", real)
+        self.addCleanup(os.environ.pop, "FETCH_RETRY_WAIT", None)
+        with self.assertRaises(SystemExit) as c:
+            P.Gh("https://api", "t").call("GET", "user")
+        self.assertEqual(len(n), P.Gh.TRIES)
+        self.assertIn("reset", str(c.exception))
+
+    def test_a_bundle_that_raises_any_error_is_listed_and_the_others_go_on(self):
+        files = {"c%02d.cor" % i: make_cor("c%02d" % i, "1.0.0") for i in range(12)}
+
+        class Crash(FakeGh):
+            def call(self, method, path, body=None):
+                if method == "GET" and path == "repos/reg/r" and not getattr(self, "hit", False):
+                    self.hit = True
+                    raise KeyError("boom")
+                return FakeGh.call(self, method, path, body)
+        made = []
+
+        def make(base, token):
+            made.append(Crash())
+            return made[0]
+        with self.assertRaises(SystemExit) as c:
+            self.run_it({"REGISTRY_TOKEN": "tok"}, files=files, gh=make)
+        self.assertIn("1 of 2 pull requests failed", str(c.exception))
+        self.assertEqual(len([x for x in made[0].calls if x[0] == "POST" and x[1] == "repos/reg/r/pulls"]), 1)
+
+    def test_the_host_entry_is_maintained_whatever_the_cores_are(self):
+        files = dict(self.files, **{"host.txu": T.pack(full_bit(0x0362C093), None, "0.3.3", "1a2b3c4d5e6f708")})
+        es = self.gather(cfg(host_id="host-mc", host_name="H"), self.release(files))
+        self.assertEqual({e["id"]: e["state"] for e in es}, {"alpha": "experimental", "beta": "experimental", "gamma": "experimental", "host-mc": "maintained"})
 
     def test_the_branch_name_of_several_releases(self):
         self.assertEqual(P.label_of(["a-v1", "b-v2"]), "a-v1_b-v2")

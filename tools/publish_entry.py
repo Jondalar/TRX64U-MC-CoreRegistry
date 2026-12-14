@@ -122,7 +122,7 @@ class Api:
         hdr = {"Accept": "application/vnd.github+json", "User-Agent": "trx64-registry"}
         if self.token:
             hdr["Authorization"] = "Bearer " + self.token
-        url = "%s/repos/%s/releases/tags/%s" % (self.base, self.repo, urllib.parse.quote(tag))
+        url = "%s/repos/%s/releases/tags/%s" % (self.base, self.repo, urllib.parse.quote(tag, safe=""))
 
         def get():
             with self._urlopen(url, hdr) as r:
@@ -367,31 +367,46 @@ def sign(path, key):
     with tempfile.TemporaryDirectory() as td:
         k = _keyfile(td, "key", key)
         try:
-            r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True)
+            r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         except FileNotFoundError:
             die("ssh-keygen is not installed in this environment: the entries cannot be signed")
+        except subprocess.TimeoutExpired:
+            die("ssh-keygen -Y sign did not finish: REGISTRY_SSH_KEY needs a key without a passphrase")
         if r.returncode != 0:
             die("ssh-keygen -Y sign: %s" % r.stderr.strip()[:200])
     return path + ".sig"
 
 
 class Gh:
-    """The registry's API with a token; call() gives the JSON, None for a 404."""
+    """The registry's API with a token; call() gives the JSON, None for a 404. A 5xx, a 429, a 403 secondary rate limit or a dropped connection is tried
+    TRIES times with a growing wait (FETCH_RETRY_WAIT seconds, doubling, at most 60); any other error stops with a message."""
+    TRIES = 5
 
     def __init__(self, base, token):
         self.base, self.token = base.rstrip("/"), token
 
     def call(self, method, path, body=None):
-        req = urllib.request.Request("%s/%s" % (self.base, path), method=method, data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json", "User-Agent": "trx64-registry"})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                raw = r.read()
-                return json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None
-            die("%s %s: HTTP %d %s" % (method, path, e.code, e.read()[:200].decode("utf-8", "replace")))
+        wait = float(os.environ.get("FETCH_RETRY_WAIT", "5"))
+        last = ""
+        for i in range(self.TRIES):
+            req = urllib.request.Request("%s/%s" % (self.base, path), method=method, data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json", "User-Agent": "trx64-registry"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    raw = r.read()
+                    return json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as e:
+                text = e.read()[:200].decode("utf-8", "replace")
+                if e.code == 404:
+                    return None
+                if not (e.code >= 500 or e.code == 429 or (e.code == 403 and ("rate limit" in text.lower() or e.headers.get("Retry-After")))):
+                    die("%s %s: HTTP %d %s" % (method, path, e.code, text))
+                last = "HTTP %d %s" % (e.code, text)
+            except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+                last = str(e) or type(e).__name__
+            if i + 1 < self.TRIES:
+                time.sleep(min(60.0, wait * (2 ** i)))
+        die("%s %s: %s (%d tries)" % (method, path, last, self.TRIES))
 
 
 def b64url(raw):
@@ -422,7 +437,7 @@ def app_token(base, reg, app_id, pem, gh=None):
     if not inst:
         die("the app %s is not installed on %s" % (app_id, reg))
     slug = (jwt.call("GET", "app") or {}).get("slug") or inst.get("app_slug")
-    tok = jwt.call("POST", "app/installations/%d/access_tokens" % inst["id"], {"repositories": [reg.split("/")[1]]})
+    tok = jwt.call("POST", "app/installations/%d/access_tokens" % inst["id"], {"repositories": [reg.split("/")[1]], "permissions": {"contents": "write", "pull_requests": "write"}})
     if not tok or not tok.get("token"):
         die("the app's installation %d gave no token for %s" % (inst["id"], reg))
     return tok["token"], "%s[bot]" % slug
@@ -537,7 +552,7 @@ def run(cfg, entries, out, env, dry=False, say=print, gh=Gh, pause=None):
             ", ".join("%s %d bytes sha256 `%s`" % (e["file"], e["size"], e["sha256"]) for e in es), " Signed (namespace %s)." % NAMESPACE if s["signed"] else " Unsigned.")
         try:
             pull_request(api, cfg.registry, me, "entry-%s-%s" % (label, s["name"]), title, body, files, pause=pause, direct=(sender == "app"))
-        except SystemExit as e:
+        except (SystemExit, Exception) as e:
             failed.append("%s: %s" % (s["name"], e))
             say("publish_entry: %s failed, going on: %s" % (s["name"], e))
     if failed:
@@ -551,8 +566,8 @@ def run(cfg, entries, out, env, dry=False, say=print, gh=Gh, pause=None):
 def gather(cfg, api, work, hosts, say=print):
     """Read every release, derive the entries and check them against the registry's rules."""
     entries = []
-    for tag in cfg.tags:
-        d = os.path.join(work, re.sub(r"[^A-Za-z0-9._-]", "_", tag))
+    for i, tag in enumerate(cfg.tags):
+        d = os.path.join(work, "release-%d" % i)
         os.makedirs(d)
         names = fetch(tag, d, api, with_host=bool(cfg.host_id))
         entries += derive(cfg, tag, d, names, hosts, say)
