@@ -36,7 +36,7 @@ class FakeApi:
     def __init__(self):
         self.files, self.rels, self.gets = {}, {}, []
 
-    def add(self, tag, files, draft=False, digests=None, sums=True):
+    def add(self, tag, files, draft=False, prerelease=False, digests=None, sums=True):
         files = dict(files)
         if sums:
             files["SHA256SUMS"] = sums_text({n: b for n, b in files.items()})
@@ -45,7 +45,7 @@ class FakeApi:
             url = "https://x/%s/%s" % (tag, n)
             self.files[url] = b
             assets.append({"name": n, "digest": "sha256:" + (digests or {}).get(n, sha(b)), "browser_download_url": url})
-        self.rels[tag] = {"tag_name": tag, "draft": draft, "assets": assets}
+        self.rels[tag] = {"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets}
 
     def release(self, tag):
         if tag not in self.rels:
@@ -247,7 +247,12 @@ class Verify(Base):
     def test_a_draft_stops(self):
         with self.assertRaises(SystemExit) as c:
             self.gather(cfg(), self.release(draft=True))
-        self.assertIn("draft", str(c.exception))
+        self.assertIn("pre-release (or draft)", str(c.exception))
+
+    def test_a_pre_release_stops(self):
+        with self.assertRaises(SystemExit) as c:
+            self.gather(cfg(), self.release(prerelease=True))
+        self.assertIn("the registry takes full releases only", str(c.exception))
 
     def test_a_release_that_does_not_exist_stops(self):
         with self.assertRaises(SystemExit) as c:
