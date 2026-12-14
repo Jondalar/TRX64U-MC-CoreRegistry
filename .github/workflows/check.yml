@@ -42,7 +42,7 @@ jobs:
       - name: Check
         run: python3 -I base/tools/checkpr.py --head head --base base --files changed.json
   decide:
-    # Way 2: a trusted maintainer's signed entry. Anything else waits for Alex (this job then ends green with merge=false).
+    # Way 2: a trusted maintainer's signed entry (the author may be a GitHub App bot, `<slug>[bot]`). Anything else waits for the team's review (this job then ends green with merge=false).
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
