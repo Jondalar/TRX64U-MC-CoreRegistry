@@ -1,0 +1,13 @@
+id = "snes"
+name = "Super Nintendo"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.1.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/snes.cor"
+size = 3273772
+sha256 = "40289d996a1df39d31d86ca167de5f87feb4bd739bc05d4fe6bace865c0e77d4"
+idcode = "0362c093"
