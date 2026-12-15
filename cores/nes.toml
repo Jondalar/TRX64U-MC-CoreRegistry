@@ -1,0 +1,13 @@
+id = "nes"
+name = "Nintendo Entertainment System"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.1.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/nes.cor"
+size = 3122403
+sha256 = "a34c366729dc72c6e47ed41c5e104eed385cebea5242273efd6701372c961b9e"
+idcode = "0362c093"
