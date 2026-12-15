@@ -34,6 +34,12 @@ The organization's members (Alex, Mike, Rick) run the registry as a team; host e
 | ZX Spectrum 48K / 128K | `zx` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
 | ZX Spectrum Next | `zxnext` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
 
+### Host updates
+
+| Name | Id | Maintainer | State | Repository | t50 | t100 |
+|---|---|---|---|---|---|---|
+| TRX64U MultiCore host | `host-multicore` | [Jondalar](https://github.com/Jondalar) | maintained | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.3.3 | - |
+
 Index files (release `index`): [index-t50.json](https://github.com/trx64-mc/registry/releases/download/index/index-t50.json), [index-t100.json](https://github.com/trx64-mc/registry/releases/download/index/index-t100.json)
 
 <!-- cores:end -->
