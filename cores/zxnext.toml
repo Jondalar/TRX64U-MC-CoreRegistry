@@ -1,0 +1,13 @@
+id = "zxnext"
+name = "ZX Spectrum Next"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.1.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/zxnext.cor"
+size = 3159818
+sha256 = "d0b0c14b16d3a2ce7e36fa899d4b5be1fa1b258f877531a243859108e954bf04"
+idcode = "0362c093"
