@@ -1,0 +1,13 @@
+id = "pet"
+name = "Commodore PET"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.2.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/pet.cor"
+size = 3189406
+sha256 = "054a815094b6365e3c890b69b4aa13f0d770dad833e9afd56c4375d3a601936b"
+idcode = "0362c093"
