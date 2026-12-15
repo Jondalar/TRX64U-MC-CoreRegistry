@@ -1,0 +1,13 @@
+id = "host-multicore"
+name = "TRX64U MultiCore host"
+kind = "host"
+state = "maintained"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.3.3"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/trx64host_update_0.3.3.txu"
+size = 3456868
+sha256 = "4eeed3630e330c81e46aa15744ea508061f63807b2e827f2fe680a00b4bad031"
+idcode = "0362c093"
