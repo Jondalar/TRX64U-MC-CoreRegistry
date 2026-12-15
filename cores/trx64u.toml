@@ -1,0 +1,13 @@
+id = "trx64u"
+name = "TRX64U"
+kind = "core"
+state = "maintained"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64-Ultimate"
+
+[t50]
+version = "0.4.2"
+url = "https://github.com/Jondalar/TRX64-Ultimate/releases/download/v0.4.2/trx64u.cor"
+size = 3961201
+sha256 = "6da82473beb01ae9bc7c05c4a1037a661a314ea07a1d339d6fd26a9f9240ef80"
+idcode = "0362c093"
