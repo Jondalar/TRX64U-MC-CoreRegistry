@@ -1,0 +1,13 @@
+id = "amiga"
+name = "Amiga (OCS/ECS, 68000)"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.4.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/amiga.cor"
+size = 3302677
+sha256 = "ce8d88add12363b81a759b114359981423a8358b4cfd6dadfc36928663cc0f41"
+idcode = "0362c093"

@@ -1,0 +1,13 @@
+id = "cpc"
+name = "Amstrad CPC 464 / 664 / 6128"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.1.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/cpc.cor"
+size = 3182531
+sha256 = "1bca53030c8f90a7e63e70bf2a78b24240dcffc491f889ecf2d0abb3601f80c2"
+idcode = "0362c093"

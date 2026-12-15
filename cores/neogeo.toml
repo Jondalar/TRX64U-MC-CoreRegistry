@@ -1,0 +1,13 @@
+id = "neogeo"
+name = "SNK Neo Geo"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.0.1"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/neogeo.cor"
+size = 3098640
+sha256 = "4a582ce5a0092707daf8151c67df52e594b121d9108ffcabdbb45002fee09e2e"
+idcode = "0362c093"

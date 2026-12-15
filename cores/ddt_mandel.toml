@@ -1,0 +1,13 @@
+id = "ddt_mandel"
+name = "DDT Mandelbrot (mandelbrUlt)"
+kind = "core"
+state = "experimental"
+maintainer = "Jondalar"
+repository = "Jondalar/TRX64U-MultiCore"
+
+[t50]
+version = "0.2.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/ddt_mandel.cor"
+size = 1613924
+sha256 = "d187db79cb143d7deac035d78c665abf0b9214c9eff17369f06da331d0e43f98"
+idcode = "0362c093"
