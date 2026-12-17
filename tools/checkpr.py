@@ -9,7 +9,8 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import corcheck  # noqa: E402
 import download  # noqa: E402
 import entry as entrymod  # noqa: E402
@@ -145,4 +146,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # every registry module is loaded: a later import (the standard library's) never looks into tools/, where the SDK's child can place links
+    sys.path[:] = [p for p in sys.path if p != HERE]
     sys.exit(main())

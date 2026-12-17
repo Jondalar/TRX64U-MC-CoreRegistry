@@ -1,7 +1,15 @@
+import contextlib
+import hashlib
+import io
 import os
+import shutil
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import corcheck
+import sdktools
 from tests.fixtures import desc_with_windows, make_cor
 
 
@@ -43,12 +51,13 @@ class CorCheckTest(unittest.TestCase):
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertIn("fpga", "\n".join(errs))
 
-    def test_s5_a_description_with_windows_needs_the_vendored_host_toml(self):
+    def test_s5_a_description_with_windows_reads_the_sdks_host_toml(self):
         c = make_cor(desc=desc_with_windows())
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertEqual(errs, [])
-        self.assertTrue(os.path.exists(corcheck.cor_pack.descrec.HOST_TOML_A))
-        self.assertEqual(os.path.normpath(corcheck.cor_pack.descrec.HOST_TOML_A), os.path.normpath(os.path.join(os.path.dirname(corcheck.__file__), "gateware", "host.toml")))
+        host = sdktools.facts()["host_toml"]           # what the child's descrec reads (op facts)
+        self.assertTrue(os.path.exists(host))
+        self.assertEqual(os.path.realpath(host), os.path.realpath(os.path.join(sdktools.facts()["root"], "gateware", "host.toml")))
 
     def test_hooks_records_are_read_and_announced(self):
         c = make_cor(pre='[[step]]\ndo = "mkdir"\npath = "roms"\n', post='[[step]]\ndo = "ask"\ntext = "x"\n')
@@ -64,6 +73,34 @@ class CorCheckTest(unittest.TestCase):
         c = make_cor(manifest_edit=lambda m: m.update(post_size=5, post_sha256="0" * 64))
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertIn("announces the post hook", "\n".join(errs))
+
+
+class CommandLineTest(unittest.TestCase):
+    """T321 P10 (registry #21, items 3 and 4): python3 -I tools/corcheck.py FILE.cor, the check the pull request runs, and the entry's lines."""
+
+    def test_a_file_that_passes_gives_its_entry_lines_and_a_bad_one_its_findings(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        good, bad = os.path.join(tmp, "demo.cor"), os.path.join(tmp, "broken.cor")
+        blob = make_cor(part="t100")
+        with open(good, "wb") as f:
+            f.write(blob)
+        b = bytearray(make_cor())
+        b[-5] ^= 0xFF
+        with open(bad, "wb") as f:
+            f.write(bytes(b))
+        out = io.StringIO()
+        with mock.patch.object(sys, "path", list(sys.path)), contextlib.redirect_stdout(out):
+            self.assertEqual(corcheck.main([good]), 0)
+        text = out.getvalue()
+        for line in ('id = "demo"', "[t100]", 'version = "1.0.0"', "size = %d" % len(blob), 'sha256 = "%s"' % hashlib.sha256(blob).hexdigest(),
+                     'idcode = "03631093"', "/releases/download/<tag>/demo.cor"):
+            self.assertIn(line, text)
+        out = io.StringIO()
+        with mock.patch.object(sys, "path", list(sys.path)), contextlib.redirect_stdout(out):
+            self.assertEqual(corcheck.main([good, bad]), 1)
+        self.assertIn("FAIL broken.cor: cor_pack check:", out.getvalue())
+        print("PASS T321 P10: tools/corcheck.py FILE.cor runs the pull request's .cor check and prints the entry's lines (id, name, part, version, size, sha256, idcode)")
 
 
 if __name__ == "__main__":

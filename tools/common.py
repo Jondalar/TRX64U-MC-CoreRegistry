@@ -45,5 +45,6 @@ def part_of_idcode(idcode_hex):
 
 
 def safe(text):
-    """`text` with control characters escaped, so a file name cannot start a workflow command (`::`) or split a log line."""
-    return "".join(c if 32 <= ord(c) < 127 or ord(c) > 159 else "\\x%02x" % ord(c) for c in str(text))
+    """`text` with control characters escaped, so it cannot split a log line, and `##[` written `##\\x5b`: the runner takes `##[...]` anywhere
+    in a line as a (legacy) workflow command. A line that starts with `::` is the caller's to prevent (a prefix such as "FAIL ")."""
+    return "".join(c if 32 <= ord(c) < 127 or ord(c) > 159 else "\\x%02x" % ord(c) for c in str(text)).replace("##[", "##\\x5b")

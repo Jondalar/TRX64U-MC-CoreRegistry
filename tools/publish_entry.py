@@ -9,13 +9,29 @@ every setting comes from the environment (the workflow passes the caller's input
   PE_SKIP                core ids to leave out; PE_MAINTAINED: ids whose state is maintained, every other is experimental
   PE_HOST_ID, PE_HOST_NAME   set: a .txu of a release gives one entry of the kind host with that id (it starts host-) and name
   PE_DRY_RUN             "true": write the files, open nothing
+  PE_COR_DIR             instead of a release: a folder of .cor files a build made (any depth), before its tag (T321 S3). Step 1 is left out, step 2 runs
+                         on these files (PE_RELEASE, optional here, names the tag of the entries' url, else "unreleased"), the run is a dry run; no .txu
   REGISTRY               owner/name of the registry (the called workflow's own repository)
   REGISTRY_APP_ID + REGISTRY_APP_KEY   the GitHub App: installation token for the registry alone, branch in the registry, author <slug>[bot]. Wins over REGISTRY_TOKEN
   REGISTRY_TOKEN         classic token with public_repo: branch in the maintainer's fork; its login must be PE_MAINTAINER
   REGISTRY_SSH_KEY       private key; core entries are signed (ssh-keygen -Y sign -n trx64u-mc-registry), a host entry never
   GH_TOKEN               optional, reads of the releases API only
-  OUT_DIR                where the files go when no pull request is opened (default ./registry-out)
+  OUT_DIR                where the files go when no pull request is opened (default ./registry-out); with PE_STAGE=check: where entries.json goes
+                         (a new folder below it, default ./registry-checked)
+  PE_STAGE               "check", "send" or empty (T321 S1): the two jobs of publish-entry.yml, or both in one process (the tests, a local run)
+  PE_ENTRIES             with PE_STAGE=send: the entries.json the job check wrote
   REGISTRY_API, RELEASES_API   API bases (tests)
+
+The .cor check takes cor_pack.py, descrec.py, libtab.py and gateware/host.toml from the newest SDK release (tools/sdktools.py, T321 S1), so a caller's pinned
+commit of this workflow no longer freezes them; txu_pack.py and trx_pkg.py (the SDK does not carry them) are in tools/vendor. The workflow runs this file
+twice, on two runners (T321 S1, the coordinator's decision of 2026-12-17):
+  PE_STAGE=check   steps 1 and 2, on a runner that holds no secret (the job's read-only GITHUB_TOKEN only; a REGISTRY_* secret set here stops the run).
+                   The SDK's code runs in a child process (tools/sdkchild.py); the entries go to entries.json, the workflow uploads it as an artifact.
+  PE_STAGE=send    steps 3 and 4 with the secrets, on a fresh runner that runs none of the SDK's code (sdktools.forbid): it downloads the release's
+                   files again (step 1's checks, registry code), compares every entry of entries.json with the file it names and with this call's
+                   inputs (url, size, sha256, tag, file, maintainer, repository, state), runs the entry rules again, then signs and opens the pull requests.
+With PE_COR_DIR the job send compares the entries with the .cor files of that folder instead of a release's. ssh-keygen and openssl are looked up on
+PATH before any child runs.
 
 1. Every release must be a published full release (not a draft, not a pre-release) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
    digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
@@ -33,6 +49,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,21 +61,20 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "vendor"))
 import corcheck  # noqa: E402
 import corhooks  # noqa: E402
 import entry as entrymod  # noqa: E402
 import filerule  # noqa: E402
 import hookscheck  # noqa: E402
+import sdktools  # noqa: E402
 import urlrule  # noqa: E402
-import cor_pack as C  # noqa: E402   (the vendored one: corcheck put its directory on the path)
-import txu_pack as T  # noqa: E402
 from common import MAX_ENTRIES_PER_PR, PARTS, SIG_NAMESPACE, part_of_idcode, safe  # noqa: E402
 
 NAMESPACE = SIG_NAMESPACE
 MAX_FILE = 64 * 1024 * 1024
 PAUSE = 1.0                  # seconds between write calls (GitHub's secondary rate limit)
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}")
+LOCAL_TAG = "unreleased"     # the tag of the entries' url when PE_COR_DIR gives the files and PE_RELEASE no tag
 
 
 def die(msg):
@@ -267,18 +283,19 @@ def cor_entry(cfg, tag, path, hosts, say):
 
 
 def txu_entry(cfg, tag, path, say):
+    """The host entry of one .txu: the vendored txu_pack reads it on the SDK's cor_pack, in the child (tools/sdkchild.py, op txu_read)."""
     n = os.path.basename(path)
     with open(path, "rb") as f:
         blob = f.read()
     try:
-        m = T.parse(blob)
-        T.verify(blob, m)
-        hp = [q for q in m["parts"] if q["kind"] == T.KIND_HOST]
-        if not hp:
-            die("%s has no host part" % n)
-        idcode, _ = C.scan_config(blob[hp[0]["off"]:hp[0]["off"] + hp[0]["size"]])
-    except (T.TxuError, C.CorError) as e:
+        m = sdktools.call("txu_read", blob)
+    except sdktools.ToolError as e:
         die("%s: %s" % (n, e))
+    if "refused" in m:
+        die("%s: %s" % (n, m["refused"]))
+    if m.get("no_host"):
+        die("%s has no host part" % n)
+    idcode = m["idcode"]
     if idcode is None:
         die("%s: no IDCODE in the host bitstream" % n)
     if not entrymod.SEMVER_RE.fullmatch(m["version"]):
@@ -353,6 +370,16 @@ def plan(entries, sender, key):
     return out
 
 
+PROGRAMS = {}                # ssh-keygen and openssl as PATH named them before the first child ran (programs())
+
+
+def programs():
+    """ssh-keygen and openssl, looked up on PATH once, before the SDK's child runs: a file or link the child placed in a folder of PATH is not taken."""
+    if not PROGRAMS:
+        PROGRAMS.update({n: shutil.which(n) for n in ("ssh-keygen", "openssl")})
+    return PROGRAMS
+
+
 def _keyfile(td, name, text):
     k = os.path.join(td, name)
     fd = os.open(k, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -366,8 +393,11 @@ def sign(path, key):
         os.remove(path + ".sig")        # ssh-keygen -Y sign will not overwrite
     with tempfile.TemporaryDirectory() as td:
         k = _keyfile(td, "key", key)
+        exe = programs()["ssh-keygen"]
         try:
-            r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+            if not exe:
+                raise FileNotFoundError("ssh-keygen")
+            r = subprocess.run([exe, "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         except FileNotFoundError:
             die("ssh-keygen is not installed in this environment: the entries cannot be signed")
         except subprocess.TimeoutExpired:
@@ -420,8 +450,11 @@ def app_jwt(app_id, pem, now=None):
     body = b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}, separators=(",", ":")).encode())
     with tempfile.TemporaryDirectory() as td:
         k = _keyfile(td, "key.pem", pem)
+        exe = programs()["openssl"]
         try:
-            r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", k], input=("%s.%s" % (head, body)).encode(), capture_output=True)
+            if not exe:
+                raise FileNotFoundError("openssl")
+            r = subprocess.run([exe, "dgst", "-sha256", "-sign", k], input=("%s.%s" % (head, body)).encode(), capture_output=True)
         except FileNotFoundError:
             die("openssl is not installed in this environment: no app token")
         if r.returncode != 0:
@@ -573,6 +606,43 @@ def gather(cfg, api, work, hosts, say=print):
         entries += derive(cfg, tag, d, names, hosts, say)
     if not entries:
         die("%s: no entry results from these releases (no .cor that qualifies%s)" % (" ".join(cfg.tags), ", no .txu" if cfg.host_id else ""))
+    return checked(entries)
+
+
+def local_cors(d):
+    """The .cor files below d, sorted by path."""
+    out = []
+    for root, dirs, files in os.walk(d):
+        dirs.sort()
+        out += [os.path.join(root, n) for n in sorted(files) if n.endswith(".cor")]
+    return out
+
+
+def gather_local(cfg, d, hosts, say=print):
+    """PE_COR_DIR (T321 S3): the entries of the .cor files below d, which no release holds yet, checked as gather checks a release's (step 2)."""
+    if cfg.host_id:
+        die("PE_COR_DIR checks .cor files; a host entry needs its release")
+    if len(cfg.tags) != 1:
+        die("PE_COR_DIR takes at most one tag for the entries' url, not %s" % " ".join(cfg.tags))
+    paths = local_cors(d)
+    if not paths:
+        die("%s holds no .cor" % d)
+    say("publish_entry: %d .cor file(s) of this run, no release: the check of step 2; the entries' url names the tag %s" % (len(paths), cfg.tags[0]))
+    entries = []
+    for p in paths:
+        if not NAME_RE.fullmatch(os.path.basename(p)):
+            die("the file name %r is not usable" % safe(os.path.basename(p)))
+        e = cor_entry(cfg, cfg.tags[0], p, hosts, say)
+        if e:
+            entries.append(e)
+            say("publish_entry: %s: %s %s for %s passes the registry's .cor check" % (os.path.basename(p), e["id"], e["version"], e["part"]))
+    if not entries:
+        die("%s: no entry results from these files (no .cor that qualifies)" % d)
+    return checked(entries)
+
+
+def checked(entries):
+    """entries, once no id and part is given twice and the registry's entry rules pass."""
     seen = {}
     for e in entries:
         k = (e["id"], e["part"])
@@ -590,34 +660,157 @@ def need(env, k):
 
 
 def cfg_from_env(env):
-    return Cfg(need(env, "PE_RELEASE"), need(env, "PE_RELEASE_REPOSITORY"), need(env, "PE_PROJECT"), need(env, "PE_MAINTAINER"), env.get("PE_SKIP", ""),
+    release = (env.get("PE_RELEASE") or LOCAL_TAG) if env.get("PE_COR_DIR") else need(env, "PE_RELEASE")
+    return Cfg(release, need(env, "PE_RELEASE_REPOSITORY"), need(env, "PE_PROJECT"), need(env, "PE_MAINTAINER"), env.get("PE_SKIP", ""),
                env.get("PE_MAINTAINED", ""), env.get("PE_HOST_ID", ""), env.get("PE_HOST_NAME", ""), need(env, "REGISTRY"))
+
+
+STAGES = ("", "check", "send")
+ENTRIES_FORMAT = 1
+ENTRY_KEYS = {"id": str, "name": str, "kind": str, "state": str, "maintainer": str, "repository": str, "part": str, "version": str, "tag": str, "file": str,
+              "url": str, "size": int, "sha256": str, "idcode": str}       # what entry_of gives
+SECRETS = ("REGISTRY_SSH_KEY", "REGISTRY_TOKEN", "REGISTRY_APP_KEY")
+
+
+def write_entries(d, cfg, entries):
+    """Job check: entries.json in a new folder below d, made after the SDK's children ended, the file created (O_EXCL), never opened through a
+    name a child could have placed. Returns the folder."""
+    os.makedirs(d, exist_ok=True)
+    sub = tempfile.mkdtemp(prefix="checked-", dir=d)
+    fd = os.open(os.path.join(sub, "entries.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"format": ENTRIES_FORMAT, "release_repository": cfg.release_repository, "tags": cfg.tags, "entries": entries}, f, indent=1, sort_keys=True)
+        f.write("\n")
+    return sub
+
+
+def read_entries(path, cfg):
+    """Job send: the entries of the job check's entries.json, each of the shape entry_of gives, for this call's release repository and tags."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        die("the checked entries %s: %s" % (path, e))
+    if not isinstance(d, dict) or d.get("format") != ENTRIES_FORMAT:
+        die("%s is not an entries.json of format %d" % (path, ENTRIES_FORMAT))
+    if d.get("release_repository") != cfg.release_repository or d.get("tags") != cfg.tags:
+        die("the checked entries are of %s %s, this call is of %s %s" % (safe(d.get("release_repository")), safe(d.get("tags")), cfg.release_repository, " ".join(cfg.tags)))
+    es = d.get("entries")
+    if not isinstance(es, list) or not es:
+        die("%s holds no entry" % path)
+    for e in es:
+        if not isinstance(e, dict) or set(e) != set(ENTRY_KEYS) or any(type(e[k]) is not t for k, t in ENTRY_KEYS.items()):
+            die("an entry of %s is not of the shape the job check writes: %s" % (path, safe(str(e)[:160])))
+    return es
+
+
+def release_files(cfg, api, work):
+    """{(tag, name): path} of every .cor (and .txu) of the releases, downloaded and checked as step 1 does (registry code, no SDK)."""
+    out = {}
+    for i, tag in enumerate(cfg.tags):
+        d = os.path.join(work, "release-%d" % i)
+        os.makedirs(d)
+        for n in fetch(tag, d, api, with_host=bool(cfg.host_id)):
+            out[(tag, n)] = os.path.join(d, n)
+    return out
+
+
+def local_files(cfg, d):
+    """{(tag, name): path} of the .cor files below d (PE_COR_DIR); a name twice is refused (the entries' url names the file by its name)."""
+    out = {}
+    for p in local_cors(d):
+        k = (cfg.tags[0], os.path.basename(p))
+        if k in out:
+            die("%s and %s have one name" % (out[k], p))
+        out[k] = p
+    return out
+
+
+def verify(cfg, entries, files):
+    """Job send: every checked entry against the file it names and this call's inputs, with no SDK code: entry_of gives url, size and sha256 again
+    from the file, and tag, file, maintainer, repository, state (maintained, skip) and the host's id and name from the inputs; then the entry rules."""
+    for e in entries:
+        p = files.get((e["tag"], e["file"]))
+        if p is None:
+            die("%s: the checked entry names %s of %s, which this call's files do not hold" % (safe(e["id"]), safe(e["file"]), safe(e["tag"])))
+        if e["kind"] == "core" and e["id"] not in cfg.skip:
+            want = entry_of(cfg, e["tag"], p, "core", e["id"], e["name"], "maintained" if e["id"] in cfg.maintained else "experimental", e["version"], e["part"], e["idcode"])
+        elif e["kind"] == "host" and cfg.host_id:
+            want = entry_of(cfg, e["tag"], p, "host", cfg.host_id, cfg.host_name, "maintained", e["version"], e["part"], e["idcode"])
+        else:
+            die("%s: a checked entry of the kind %s that this call does not make" % (safe(e["file"]), safe(e["kind"])))
+        diff = sorted(k for k in want if want[k] != e[k])
+        if diff:
+            die("%s: the checked entry differs from the file and this call's inputs in %s" % (safe(e["file"]), ", ".join(diff)))
+    return checked(entries)
+
+
+def send(cfg, entries, env, dry, td):
+    """Steps 3 and 4; returns (files only, the folder of the files)."""
+    keep = bool(dry) or not ((env.get("REGISTRY_APP_ID") and env.get("REGISTRY_APP_KEY")) or env.get("REGISTRY_TOKEN"))
+    out = (env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-out")) if keep else os.path.join(td, "out")
+    return run(cfg, entries, out, env, dry=dry), out
+
+
+def output(env, text):
+    gho = env.get("GITHUB_OUTPUT")
+    if gho:
+        with open(gho, "a") as f:
+            f.write(text)
 
 
 def main(env=None):
     env = os.environ if env is None else env
+    stage = env.get("PE_STAGE", "")
+    if stage not in STAGES:
+        die("PE_STAGE %r is none of check, send or empty" % stage)
     cfg = cfg_from_env(env)
-    dry = env.get("PE_DRY_RUN", "") == "true"
+    cor_dir = env.get("PE_COR_DIR", "")
+    dry = env.get("PE_DRY_RUN", "") == "true" or bool(cor_dir)
+    api = None if cor_dir else Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
+    if stage == "send":
+        sdktools.forbid("publish-entry's job send runs none of the SDK's code")
+        entries = read_entries(need(env, "PE_ENTRIES"), cfg)
+        programs()
+        with tempfile.TemporaryDirectory() as td:
+            files = local_files(cfg, cor_dir) if cor_dir else release_files(cfg, api, os.path.join(td, "rel"))
+            entries = verify(cfg, entries, files)
+            print("publish_entry: %d checked entries match their files and this call's inputs" % len(entries))
+            files_only, out = send(cfg, entries, env, dry, td)
+        output(env, "files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
+        if files_only and not dry and env.get("GITHUB_ACTIONS"):
+            print("::warning::registry: no REGISTRY_APP_KEY or REGISTRY_TOKEN, no pull request opened for %s; the files are in the artifact registry-entries" % safe(" ".join(cfg.tags)))
+        return 0
+    if stage == "check":
+        held = [k for k in SECRETS if env.get(k)]
+        if held:
+            die("the job check holds no secret, yet %s is set" % ", ".join(held))
     try:
         hosts, errs = hookscheck.free_hosts(open(os.path.join(ROOT, "free-sources.toml"), encoding="utf-8").read())
     except OSError as e:
         die("free-sources.toml: %s" % e)
     if errs:
         die("; ".join(errs))
-    api = Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
+    programs()
     with tempfile.TemporaryDirectory() as td:
-        entries = gather(cfg, api, os.path.join(td, "rel"), hosts)
-        keep = bool(dry) or not ((env.get("REGISTRY_APP_ID") and env.get("REGISTRY_APP_KEY")) or env.get("REGISTRY_TOKEN"))
-        out = (env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-out")) if keep else os.path.join(td, "out")
-        files_only = run(cfg, entries, out, env, dry=dry)
-    gho = env.get("GITHUB_OUTPUT")
-    if gho:
-        with open(gho, "a") as f:
-            f.write("files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
+        try:
+            entries = gather_local(cfg, cor_dir, hosts) if cor_dir else gather(cfg, api, os.path.join(td, "rel"), hosts)
+            sdktools.runner_files_unchanged()       # before this process writes a runner file itself
+        except sdktools.SdkError as e:
+            die(str(e))
+        if stage == "check":
+            d = write_entries(env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-checked"), cfg, entries)
+            print("publish_entry: %d entries pass the registry's checks: %s; written to %s" % (len(entries), " ".join("%s %s %s" % (e["id"], e["version"], e["part"]) for e in entries), d))
+            output(env, "entries-dir=%s\n" % d)
+            return 0
+        files_only, out = send(cfg, entries, env, dry, td)
+    output(env, "files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
     if files_only and not dry and env.get("GITHUB_ACTIONS"):
         print("::warning::registry: no REGISTRY_APP_KEY or REGISTRY_TOKEN, no pull request opened for %s; the files are in the artifact registry-entries" % safe(" ".join(cfg.tags)))
     return 0
 
 
 if __name__ == "__main__":
+    # every registry module is loaded: a later import (the standard library's) never looks into tools/, where the SDK's child can place links
+    sys.path[:] = [p for p in sys.path if p != HERE]
     sys.exit(main())

@@ -4,6 +4,7 @@
 /cores/host-*.toml.sig    @Jondalar
 /maintainers.toml         @Jondalar
 /free-sources.toml        @Jondalar
+/sdk.toml                 @Jondalar
 /CODEOWNERS               @Jondalar
 /.github/                 @Jondalar
 /tools/                   @Jondalar

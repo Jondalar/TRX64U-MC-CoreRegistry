@@ -9,12 +9,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import publish_entry as P
+import sdktools
 import sigverify
-import txu_pack as T
 from common import PARTS
-from tests.fixtures import full_bit, make_cor
+from tests.fixtures import full_bit, make_cor, make_txu
 
 HAVE_SSH = shutil.which("ssh-keygen") is not None
 HAVE_SSL = shutil.which("openssl") is not None
@@ -211,7 +212,7 @@ class Entries(Base):
         self.assertIn("registry's rules", str(c.exception))
 
     def txu(self, version="0.3.3", idcode=0x0362C093):
-        return T.pack(full_bit(idcode), None, version, "1a2b3c4d5e6f708")
+        return make_txu(full_bit(idcode), version)
 
     def test_host_entry_from_the_txu(self):
         files = dict(self.files, **{"host.txu": self.txu()})
@@ -326,7 +327,7 @@ class Send(Base):
     @needs_ssh
     def test_core_entries_are_signed_and_a_host_entry_never(self):
         k = self.key()
-        files = dict(self.files, **{"host.txu": T.pack(full_bit(0x0362C093), None, "0.3.3", "1a2b3c4d5e6f708")})
+        files = dict(self.files, **{"host.txu": make_txu(full_bit(0x0362C093), "0.3.3")})
         c = cfg(host_id="host-mc", host_name="H")
         es = self.gather(c, self.release(files))
         only, out, _ = self.run_it({"REGISTRY_SSH_KEY": open(k).read()}, entries=es, dry=True, c=c)
@@ -559,7 +560,7 @@ class Send(Base):
         self.assertEqual(len([x for x in made[0].calls if x[0] == "POST" and x[1] == "repos/reg/r/pulls"]), 1)
 
     def test_the_host_entry_is_maintained_whatever_the_cores_are(self):
-        files = dict(self.files, **{"host.txu": T.pack(full_bit(0x0362C093), None, "0.3.3", "1a2b3c4d5e6f708")})
+        files = dict(self.files, **{"host.txu": make_txu(full_bit(0x0362C093), "0.3.3")})
         es = self.gather(cfg(host_id="host-mc", host_name="H"), self.release(files))
         self.assertEqual({e["id"]: e["state"] for e in es}, {"alpha": "experimental", "beta": "experimental", "gamma": "experimental", "host-mc": "maintained"})
 
@@ -581,6 +582,160 @@ class Send(Base):
         for k in ("PE_RELEASE", "REGISTRY"):
             with self.assertRaises(SystemExit):
                 P.main({kk: v for kk, v in env.items() if kk != k})
+
+
+class LocalFiles(Base):
+    """T321 S3: PE_COR_DIR, the .cor files a build made before its tag, through the checks of step 2 as a dry run; no release is read."""
+
+    def cor_dir(self, files):
+        d = os.path.join(self.tmp, "cor-in-%d" % len(os.listdir(self.tmp)))
+        for i, (n, b) in enumerate(sorted(files.items())):
+            os.makedirs(os.path.join(d, "deliver-%d" % i), exist_ok=True)
+            with open(os.path.join(d, "deliver-%d" % i, n), "wb") as f:
+                f.write(b)
+        return d
+
+    def env(self, d, **kw):
+        e = {"PE_COR_DIR": d, "PE_RELEASE_REPOSITORY": BUILDS, "PE_PROJECT": "alice/proj", "PE_MAINTAINER": "me", "REGISTRY": "reg/r",
+             "REGISTRY_TOKEN": "t", "OUT_DIR": os.path.join(self.tmp, "o")}
+        e.update(kw)
+        return e
+
+    def no_api(self):
+        class NoApi:
+            def __init__(self, *a):
+                raise AssertionError("PE_COR_DIR reads no release")
+        real = P.Api
+        P.Api = NoApi
+        self.addCleanup(setattr, P, "Api", real)
+
+    def test_a_build_s_cor_files_pass_as_a_dry_run_without_a_release(self):
+        d = self.cor_dir({"alpha.cor": make_cor("alpha", "0.1.0-dev+1a2b3c4d"), "gamma.cor": make_cor("gamma", "0.0.1", "t100")})
+        self.no_api()
+        self.assertEqual(P.main(self.env(d)), 0)         # a token is set, yet nothing is opened: the files are a dry run
+        text = open(os.path.join(self.tmp, "o", "cores", "alpha.toml")).read()
+        self.assertIn('version = "0.1.0-dev+1a2b3c4d"', text)
+        self.assertIn("/releases/download/%s/alpha.cor" % P.LOCAL_TAG, text)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "o", "cores", "gamma.toml")))
+        print("PASS T321 S3: PE_COR_DIR checks the .cor files of a build (any depth) as step 2 does, reads no release, opens nothing")
+
+    def test_a_cor_the_registry_refuses_makes_the_run_red(self):
+        b = bytearray(make_cor("alpha", "0.1.0"))
+        b[-5] ^= 0xFF
+        d = self.cor_dir({"alpha.cor": bytes(b)})
+        self.no_api()
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(d))
+        self.assertIn("alpha.cor fails the registry's .cor check", str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(self.cor_dir({"beta.cor": make_cor("beta", "1.0")})))
+        self.assertIn("not SemVer", str(c.exception))
+        print("PASS T321 S3: a .cor the registry's check refuses (damaged, version not SemVer) makes the PE_COR_DIR run red with the finding")
+
+    def test_no_cor_or_a_host_id_is_refused(self):
+        os.makedirs(os.path.join(self.tmp, "empty"))
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(os.path.join(self.tmp, "empty")))
+        self.assertIn("holds no .cor", str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(self.cor_dir({"alpha.cor": make_cor("alpha", "0.1.0")}), PE_HOST_ID="host-x", PE_HOST_NAME="X"))
+        self.assertIn("host entry needs its release", str(c.exception))
+
+
+class Stages(Base):
+    """T321 S1: the two jobs of publish-entry.yml. check runs the SDK's code and writes entries.json, holding no secret; send runs none of the SDK's
+    code, compares every entry with the file it names and this call's inputs, then sends."""
+
+    def env(self, stage, **kw):
+        e = {"PE_STAGE": stage, "PE_RELEASE": TAG, "PE_RELEASE_REPOSITORY": BUILDS, "PE_PROJECT": "alice/proj", "PE_MAINTAINER": "me", "REGISTRY": "reg/r",
+             "PE_MAINTAINED": "beta", "PE_DRY_RUN": "true", "OUT_DIR": os.path.join(self.tmp, "out-" + stage), "GITHUB_OUTPUT": os.path.join(self.tmp, "gho-" + stage)}
+        e.update(kw)
+        return e
+
+    def api(self, fake):
+        real = P.Api
+        P.Api = lambda *a: fake
+        self.addCleanup(setattr, P, "Api", real)
+
+    def check(self, **kw):
+        self.assertEqual(P.main(self.env("check", **kw)), 0)
+        with open(os.path.join(self.tmp, "gho-check")) as f:
+            d = dict(line.rstrip("\n").split("=", 1) for line in f)["entries-dir"]
+        return os.path.join(d, "entries.json")
+
+    def send(self, entries, **kw):
+        with mock.patch.dict(sdktools._loaded), mock.patch.object(sdktools, "_spawn", side_effect=AssertionError("the job send ran SDK code")):
+            return P.main(self.env("send", PE_ENTRIES=entries, **kw))
+
+    def edit(self, path, fn):
+        with open(path) as f:
+            d = json.load(f)
+        fn(d)
+        out = path + ".%d" % len(os.listdir(os.path.dirname(path)))
+        with open(out, "w") as f:
+            json.dump(d, f)
+        return out
+
+    def test_check_writes_the_checked_entries_and_holds_no_secret(self):
+        self.api(self.release())
+        path = self.check()
+        with open(path) as f:
+            d = json.load(f)
+        self.assertEqual((d["format"], d["release_repository"], d["tags"]), (1, BUILDS, [TAG]))
+        self.assertEqual(sorted((e["id"], e["state"], e["part"]) for e in d["entries"]), [("alpha", "experimental", "t50"), ("beta", "maintained", "t50"), ("gamma", "experimental", "t100")])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out-check", "cores")))       # no entry file, no signature in the job check
+        for k in P.SECRETS:
+            with self.assertRaises(SystemExit) as c:
+                P.main(self.env("check", **{k: "x"}))
+            self.assertIn("holds no secret", str(c.exception))
+        print("PASS T321 S1: publish-entry's job check writes entries.json (the checked entries) and refuses to run with a REGISTRY_* secret")
+
+    def test_send_compares_every_entry_with_its_file_and_runs_no_sdk_code(self):
+        self.api(self.release())
+        path = self.check()
+        self.assertEqual(self.send(path), 0)
+        with open(os.path.join(self.tmp, "out-send", "cores", "beta.toml")) as f:
+            text = f.read()
+        self.assertIn('state = "maintained"', text)
+        self.assertIn("sha256 = \"%s\"" % sha(self.files["beta.cor"]), text)
+        bad = {"size": lambda d: d["entries"][0].update(size=d["entries"][0]["size"] + 1),
+               "sha256": lambda d: d["entries"][0].update(sha256="0" * 64),
+               "url": lambda d: d["entries"][0].update(url=d["entries"][0]["url"].replace(BUILDS, "evil/builds")),
+               "maintainer": lambda d: d["entries"][0].update(maintainer="mallory"),
+               "state": lambda d: d["entries"][0].update(state="maintained" if d["entries"][0]["state"] == "experimental" else "experimental")}
+        for k, fn in bad.items():
+            with self.assertRaises(SystemExit, msg=k) as c:
+                self.send(self.edit(path, fn))
+            self.assertIn("differs from the file and this call's inputs in %s" % k, str(c.exception))
+        refused = {"which this call's files do not hold": lambda d: d["entries"][0].update(file="delta.cor"),
+                   "this call is of": lambda d: d.update(tags=["v9"]),
+                   "not of the shape": lambda d: d["entries"][0].update(size="1"),
+                   "a checked entry of the kind": lambda d: d["entries"][0].update(kind="host")}
+        for why, fn in refused.items():
+            with self.assertRaises(SystemExit, msg=why) as c:
+                self.send(self.edit(path, fn))
+            self.assertIn(why, str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            self.send(path, PE_SKIP="beta")
+        self.assertIn("a checked entry of the kind core", str(c.exception))
+        print("PASS T321 S1: the job send runs no SDK code, compares url, size, sha256, maintainer and state of every entry with the release's file and the call's "
+              "inputs, and refuses a changed entry, a file the release lacks, another tag, a wrong shape, a skipped id")
+
+    def test_send_with_a_builds_cor_files(self):
+        d = os.path.join(self.tmp, "cor-in")
+        os.makedirs(os.path.join(d, "deliver-a"))
+        with open(os.path.join(d, "deliver-a", "alpha.cor"), "wb") as f:
+            f.write(self.files["alpha.cor"])
+        self.api(None)
+        path = self.check(PE_COR_DIR=d, PE_RELEASE="")
+        self.assertEqual(self.send(path, PE_COR_DIR=d, PE_RELEASE=""), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "out-send", "cores", "alpha.toml")))
+        with open(os.path.join(d, "deliver-a", "alpha.cor"), "ab") as f:
+            f.write(b"x")
+        with self.assertRaises(SystemExit) as c:
+            self.send(path, PE_COR_DIR=d, PE_RELEASE="")
+        self.assertIn("in sha256, size", str(c.exception))
+        print("PASS T321 S1, S3: with cor-artifact the job send compares the entries with the build's .cor files")
 
 
 class NoSecretInArgv(unittest.TestCase):

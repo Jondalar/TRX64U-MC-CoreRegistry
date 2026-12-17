@@ -6,7 +6,7 @@ import unittest
 
 import checkpr
 import common
-from tests.fixtures import entry_text, make_cor
+from tests.fixtures import entry_text, fake_sdk, make_cor, using_sdk
 
 HOOK_BAD = '[[step]]\ndo = "write"\npath = "../x"\ntext = "x"\n'
 
@@ -101,14 +101,11 @@ class CheckPrTest(unittest.TestCase):
         self.assertTrue(any("not a regular file" in e for e in errs), errs)
 
     def test_a_crash_in_a_reader_is_a_finding(self):
-        import struct
-        import corcheck
-        old = corcheck.cor_pack.parse
-        corcheck.cor_pack.parse = lambda b: (_ for _ in ()).throw(struct.error("boom"))
-        try:
-            errs = self.run_pr(make_cor())
-        finally:
-            corcheck.cor_pack.parse = old
+        cor = make_cor()
+        root = fake_sdk(os.path.join(self.tmp.name, "sdk"), "import struct\nclass CorError(Exception):\n    pass\n"
+                        "def parse(blob):\n    raise struct.error('boom')\n")
+        with using_sdk(root):           # the SDK's reader raises in the child: its exception comes back by name
+            errs = self.run_pr(cor)
         self.assertIn("unreadable file (error: boom)", errs[0])
 
     def test_unreadable_garbage_is_a_finding(self):

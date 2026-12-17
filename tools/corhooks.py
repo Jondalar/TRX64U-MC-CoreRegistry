@@ -1,4 +1,4 @@
-"""The hooks records of a .cor as the registry reads them, beside the vendored cor_pack (which checks them too, T_PRE and T_POST).
+"""The hooks records of a .cor as the registry reads them, beside the SDK's cor_pack (which checks them too, T_PRE and T_POST; tools/sdktools.py).
 Record 9 is the pre hook, record 10 the post hook, each a TOML text; the manifest announces them as pre_size, pre_sha256, post_size, post_sha256.
 The container is the one of cor_pack.py: "TRXCOR01", u32 length, then records of u32 type, u32 length, bytes, types strictly increasing.
 corcheck reads the hooks here and not from cor_pack.parse, so hookscheck gets them and their findings are named even when cor_pack refuses the file."""
