@@ -1,0 +1,13 @@
+id = "intv"
+name = "Mattel Intellivision"
+kind = "core"
+state = "experimental"
+maintainer = "OldMan2525"
+repository = "OldMan2525/intv-trx64u"
+
+[t50]
+version = "0.3.0"
+url = "https://github.com/OldMan2525/intv-trx64u/releases/download/v0.3.0/intv.cor"
+size = 3246607
+sha256 = "38a3ec649fce947a09560074bc3759518b045badd1fd19694d8f98608cf8ff62"
+idcode = "0362c093"
