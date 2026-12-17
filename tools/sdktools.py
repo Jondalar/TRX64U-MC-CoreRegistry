@@ -283,6 +283,10 @@ def load(env=None):
     except (SdkError, OSError, tarfile.TarError) as e:
         raise SdkError("the SDK tools for the .cor check: %s" % e)
     tools = os.path.join(root, "tools")
+    own = {n for n in os.listdir(os.path.dirname(os.path.abspath(__file__))) if n.endswith(".py")}
+    clash = sorted(own & {n for n in os.listdir(tools) if n.endswith(".py")})
+    if clash:                       # the SDK's folder goes first on sys.path (cor_pack puts it there too): it must not shadow a module of the registry
+        raise SdkError("the SDK's tools/ holds %s, named like the registry's own tools" % ", ".join(clash))
     for m in MODULES:
         f = getattr(sys.modules.get(m), "__file__", None)
         if m in sys.modules and not (f and os.path.realpath(f).startswith(os.path.realpath(tools) + os.sep)):
