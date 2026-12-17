@@ -1,0 +1,13 @@
+id = "egal2"
+name = "Epoch Galaxy II"
+kind = "core"
+state = "experimental"
+maintainer = "OldMan2525"
+repository = "OldMan2525/egal2-trx64u"
+
+[t50]
+version = "0.3.3"
+url = "https://github.com/OldMan2525/egal2-trx64u/releases/download/v0.3.3.1/egal2.cor"
+size = 3124815
+sha256 = "1edb970b920fe76e90e403f4fd30eecdac6be89e4e3d265baade7091f4b630b5"
+idcode = "0362c093"
