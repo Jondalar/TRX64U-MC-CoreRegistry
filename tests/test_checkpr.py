@@ -103,12 +103,13 @@ class CheckPrTest(unittest.TestCase):
     def test_a_crash_in_a_reader_is_a_finding(self):
         import struct
         import corcheck
-        old = corcheck.cor_pack.parse
-        corcheck.cor_pack.parse = lambda b: (_ for _ in ()).throw(struct.error("boom"))
+        cp = corcheck.cor_pack()
+        old = cp.parse
+        cp.parse = lambda b: (_ for _ in ()).throw(struct.error("boom"))
         try:
             errs = self.run_pr(make_cor())
         finally:
-            corcheck.cor_pack.parse = old
+            cp.parse = old
         self.assertIn("unreadable file (error: boom)", errs[0])
 
     def test_unreadable_garbage_is_a_finding(self):

@@ -12,9 +12,10 @@ import unittest
 
 import publish_entry as P
 import sigverify
-import txu_pack as T
 from common import PARTS
 from tests.fixtures import full_bit, make_cor
+
+T = P.txu_modules()[1]       # the vendored txu_pack, on the SDK's cor_pack (tools/sdktools.py)
 
 HAVE_SSH = shutil.which("ssh-keygen") is not None
 HAVE_SSL = shutil.which("openssl") is not None
@@ -581,6 +582,64 @@ class Send(Base):
         for k in ("PE_RELEASE", "REGISTRY"):
             with self.assertRaises(SystemExit):
                 P.main({kk: v for kk, v in env.items() if kk != k})
+
+
+class LocalFiles(Base):
+    """T321 S3: PE_COR_DIR, the .cor files a build made before its tag, through the checks of step 2 as a dry run; no release is read."""
+
+    def cor_dir(self, files):
+        d = os.path.join(self.tmp, "cor-in-%d" % len(os.listdir(self.tmp)))
+        for i, (n, b) in enumerate(sorted(files.items())):
+            os.makedirs(os.path.join(d, "deliver-%d" % i), exist_ok=True)
+            with open(os.path.join(d, "deliver-%d" % i, n), "wb") as f:
+                f.write(b)
+        return d
+
+    def env(self, d, **kw):
+        e = {"PE_COR_DIR": d, "PE_RELEASE_REPOSITORY": BUILDS, "PE_PROJECT": "alice/proj", "PE_MAINTAINER": "me", "REGISTRY": "reg/r",
+             "REGISTRY_TOKEN": "t", "OUT_DIR": os.path.join(self.tmp, "o")}
+        e.update(kw)
+        return e
+
+    def no_api(self):
+        class NoApi:
+            def __init__(self, *a):
+                raise AssertionError("PE_COR_DIR reads no release")
+        real = P.Api
+        P.Api = NoApi
+        self.addCleanup(setattr, P, "Api", real)
+
+    def test_a_build_s_cor_files_pass_as_a_dry_run_without_a_release(self):
+        d = self.cor_dir({"alpha.cor": make_cor("alpha", "0.1.0-dev+1a2b3c4d"), "gamma.cor": make_cor("gamma", "0.0.1", "t100")})
+        self.no_api()
+        self.assertEqual(P.main(self.env(d)), 0)         # a token is set, yet nothing is opened: the files are a dry run
+        text = open(os.path.join(self.tmp, "o", "cores", "alpha.toml")).read()
+        self.assertIn('version = "0.1.0-dev+1a2b3c4d"', text)
+        self.assertIn("/releases/download/%s/alpha.cor" % P.LOCAL_TAG, text)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "o", "cores", "gamma.toml")))
+        print("PASS T321 S3: PE_COR_DIR checks the .cor files of a build (any depth) as step 2 does, reads no release, opens nothing")
+
+    def test_a_cor_the_registry_refuses_makes_the_run_red(self):
+        b = bytearray(make_cor("alpha", "0.1.0"))
+        b[-5] ^= 0xFF
+        d = self.cor_dir({"alpha.cor": bytes(b)})
+        self.no_api()
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(d))
+        self.assertIn("alpha.cor fails the registry's .cor check", str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(self.cor_dir({"beta.cor": make_cor("beta", "1.0")})))
+        self.assertIn("not SemVer", str(c.exception))
+        print("PASS T321 S3: a .cor the registry's check refuses (damaged, version not SemVer) makes the PE_COR_DIR run red with the finding")
+
+    def test_no_cor_or_a_host_id_is_refused(self):
+        os.makedirs(os.path.join(self.tmp, "empty"))
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(os.path.join(self.tmp, "empty")))
+        self.assertIn("holds no .cor", str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            P.main(self.env(self.cor_dir({"alpha.cor": make_cor("alpha", "0.1.0")}), PE_HOST_ID="host-x", PE_HOST_NAME="X"))
+        self.assertIn("host entry needs its release", str(c.exception))
 
 
 class NoSecretInArgv(unittest.TestCase):

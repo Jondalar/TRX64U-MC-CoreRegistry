@@ -9,6 +9,8 @@ every setting comes from the environment (the workflow passes the caller's input
   PE_SKIP                core ids to leave out; PE_MAINTAINED: ids whose state is maintained, every other is experimental
   PE_HOST_ID, PE_HOST_NAME   set: a .txu of a release gives one entry of the kind host with that id (it starts host-) and name
   PE_DRY_RUN             "true": write the files, open nothing
+  PE_COR_DIR             instead of a release: a folder of .cor files a build made (any depth), before its tag (T321 S3). Step 1 is left out, step 2 runs
+                         on these files (PE_RELEASE, optional here, names the tag of the entries' url, else "unreleased"), the run is a dry run; no .txu
   REGISTRY               owner/name of the registry (the called workflow's own repository)
   REGISTRY_APP_ID + REGISTRY_APP_KEY   the GitHub App: installation token for the registry alone, branch in the registry, author <slug>[bot]. Wins over REGISTRY_TOKEN
   REGISTRY_TOKEN         classic token with public_repo: branch in the maintainer's fork; its login must be PE_MAINTAINER
@@ -16,6 +18,9 @@ every setting comes from the environment (the workflow passes the caller's input
   GH_TOKEN               optional, reads of the releases API only
   OUT_DIR                where the files go when no pull request is opened (default ./registry-out)
   REGISTRY_API, RELEASES_API   API bases (tests)
+
+The .cor check takes cor_pack.py, descrec.py, libtab.py and gateware/host.toml from the newest SDK release (tools/sdktools.py, T321 S1), so a caller's pinned
+commit of this workflow no longer freezes them; txu_pack.py and trx_pkg.py (the SDK does not carry them) are in tools/vendor.
 
 1. Every release must be a published full release (not a draft, not a pre-release) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
    digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
@@ -50,15 +55,15 @@ import corhooks  # noqa: E402
 import entry as entrymod  # noqa: E402
 import filerule  # noqa: E402
 import hookscheck  # noqa: E402
+import sdktools  # noqa: E402
 import urlrule  # noqa: E402
-import cor_pack as C  # noqa: E402   (the vendored one: corcheck put its directory on the path)
-import txu_pack as T  # noqa: E402
 from common import MAX_ENTRIES_PER_PR, PARTS, SIG_NAMESPACE, part_of_idcode, safe  # noqa: E402
 
 NAMESPACE = SIG_NAMESPACE
 MAX_FILE = 64 * 1024 * 1024
 PAUSE = 1.0                  # seconds between write calls (GitHub's secondary rate limit)
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}")
+LOCAL_TAG = "unreleased"     # the tag of the entries' url when PE_COR_DIR gives the files and PE_RELEASE no tag
 
 
 def die(msg):
@@ -266,10 +271,18 @@ def cor_entry(cfg, tag, path, hosts, say):
     return entry_of(cfg, tag, path, "core", cid, m.get("name") or cid, state, version, part, m["idcode"].lower())
 
 
+def txu_modules():
+    """(cor_pack, txu_pack): the SDK's cor_pack first, so that the `import cor_pack` of the vendored txu_pack finds it loaded."""
+    C = corcheck.cor_pack()
+    import txu_pack as T
+    return C, T
+
+
 def txu_entry(cfg, tag, path, say):
     n = os.path.basename(path)
     with open(path, "rb") as f:
         blob = f.read()
+    C, T = txu_modules()
     try:
         m = T.parse(blob)
         T.verify(blob, m)
@@ -573,6 +586,43 @@ def gather(cfg, api, work, hosts, say=print):
         entries += derive(cfg, tag, d, names, hosts, say)
     if not entries:
         die("%s: no entry results from these releases (no .cor that qualifies%s)" % (" ".join(cfg.tags), ", no .txu" if cfg.host_id else ""))
+    return checked(entries)
+
+
+def local_cors(d):
+    """The .cor files below d, sorted by path."""
+    out = []
+    for root, dirs, files in os.walk(d):
+        dirs.sort()
+        out += [os.path.join(root, n) for n in sorted(files) if n.endswith(".cor")]
+    return out
+
+
+def gather_local(cfg, d, hosts, say=print):
+    """PE_COR_DIR (T321 S3): the entries of the .cor files below d, which no release holds yet, checked as gather checks a release's (step 2)."""
+    if cfg.host_id:
+        die("PE_COR_DIR checks .cor files; a host entry needs its release")
+    if len(cfg.tags) != 1:
+        die("PE_COR_DIR takes at most one tag for the entries' url, not %s" % " ".join(cfg.tags))
+    paths = local_cors(d)
+    if not paths:
+        die("%s holds no .cor" % d)
+    say("publish_entry: %d .cor file(s) of this run, no release: the check of step 2; the entries' url names the tag %s" % (len(paths), cfg.tags[0]))
+    entries = []
+    for p in paths:
+        if not NAME_RE.fullmatch(os.path.basename(p)):
+            die("the file name %r is not usable" % safe(os.path.basename(p)))
+        e = cor_entry(cfg, cfg.tags[0], p, hosts, say)
+        if e:
+            entries.append(e)
+            say("publish_entry: %s: %s %s for %s passes the registry's .cor check" % (os.path.basename(p), e["id"], e["version"], e["part"]))
+    if not entries:
+        die("%s: no entry results from these files (no .cor that qualifies)" % d)
+    return checked(entries)
+
+
+def checked(entries):
+    """entries, once no id and part is given twice and the registry's entry rules pass."""
     seen = {}
     for e in entries:
         k = (e["id"], e["part"])
@@ -590,23 +640,28 @@ def need(env, k):
 
 
 def cfg_from_env(env):
-    return Cfg(need(env, "PE_RELEASE"), need(env, "PE_RELEASE_REPOSITORY"), need(env, "PE_PROJECT"), need(env, "PE_MAINTAINER"), env.get("PE_SKIP", ""),
+    release = (env.get("PE_RELEASE") or LOCAL_TAG) if env.get("PE_COR_DIR") else need(env, "PE_RELEASE")
+    return Cfg(release, need(env, "PE_RELEASE_REPOSITORY"), need(env, "PE_PROJECT"), need(env, "PE_MAINTAINER"), env.get("PE_SKIP", ""),
                env.get("PE_MAINTAINED", ""), env.get("PE_HOST_ID", ""), env.get("PE_HOST_NAME", ""), need(env, "REGISTRY"))
 
 
 def main(env=None):
     env = os.environ if env is None else env
     cfg = cfg_from_env(env)
-    dry = env.get("PE_DRY_RUN", "") == "true"
+    cor_dir = env.get("PE_COR_DIR", "")
+    dry = env.get("PE_DRY_RUN", "") == "true" or bool(cor_dir)
     try:
         hosts, errs = hookscheck.free_hosts(open(os.path.join(ROOT, "free-sources.toml"), encoding="utf-8").read())
     except OSError as e:
         die("free-sources.toml: %s" % e)
     if errs:
         die("; ".join(errs))
-    api = Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
+    api = None if cor_dir else Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
     with tempfile.TemporaryDirectory() as td:
-        entries = gather(cfg, api, os.path.join(td, "rel"), hosts)
+        try:
+            entries = gather_local(cfg, cor_dir, hosts) if cor_dir else gather(cfg, api, os.path.join(td, "rel"), hosts)
+        except sdktools.SdkError as e:
+            die(str(e))
         keep = bool(dry) or not ((env.get("REGISTRY_APP_ID") and env.get("REGISTRY_APP_KEY")) or env.get("REGISTRY_TOKEN"))
         out = (env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-out")) if keep else os.path.join(td, "out")
         files_only = run(cfg, entries, out, env, dry=dry)

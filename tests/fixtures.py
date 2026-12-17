@@ -8,7 +8,7 @@ import corcheck
 import corhooks
 from common import PARTS
 
-cp = corcheck.cor_pack
+cp = corcheck.cor_pack()          # the SDK's (tools/sdktools.py; the tests read the tarball in REGISTRY_SDK_TARBALL, tests/__init__.py)
 
 
 def full_bit(idcode, axss=0x553525D3, frames=300):

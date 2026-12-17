@@ -4,14 +4,17 @@
 # repository and commit (GitHub's contexts reference, "job context"). The registry published to is that repository, so a copy under another owner publishes to itself.
 # The action pins are the commits the callers' selected-actions policy allows; the policy also applies to actions inside a called workflow.
 # Every input reaches the script through env, never through the command line.
+# The .cor check takes its tools (cor_pack.py, descrec.py, libtab.py, gateware/host.toml) from the newest SDK release at each run
+# (tools/sdktools.py, T321 S1): a pinned commit of this workflow pins the workflow and the registry's rules, not the SDK's tools.
+# With cor-artifact the call checks the .cor files a build of the calling run made, before any tag or release (T321 S3).
 name: publish-entry
 on:
   workflow_call:
     inputs:
       release:
-        description: "Tag of the published release to publish; several tags separated by spaces (one call for a repository that makes a release per core)"
+        description: "Tag of the published release to publish; several tags separated by spaces (one call for a repository that makes a release per core). With cor-artifact: optional, the tag the entries' url names"
         type: string
-        required: true
+        default: ""
       release-repository:
         description: "owner/name that holds the release (default: the caller's repository)"
         type: string
@@ -48,6 +51,10 @@ on:
         description: "Write the files as an artifact and open nothing"
         type: boolean
         default: false
+      cor-artifact:
+        description: "Instead of a release: the name pattern of artifacts of the calling run that hold .cor files (e.g. deliver-*); the registry's checks run on them as a dry run, before a tag exists"
+        type: string
+        default: ""
     secrets:
       REGISTRY_APP_KEY:
         description: "The GitHub App's private key (PEM); with app-id the pull requests come from the app"
@@ -86,9 +93,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: registry
           persist-credentials: false
+      - name: The .cor files of the calling run (cor-artifact)
+        if: inputs.cor-artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ${{ inputs.cor-artifact }}
+          path: ${{ runner.temp }}/cor-in
       - name: Entries and pull requests
         id: publish
         env:
+          PE_COR_DIR: ${{ inputs.cor-artifact != '' && format('{0}/cor-in', runner.temp) || '' }}
           PE_RELEASE: ${{ inputs.release }}
           PE_RELEASE_REPOSITORY: ${{ inputs.release-repository || github.repository }}
           PE_PROJECT: ${{ inputs.project || github.repository }}
@@ -97,7 +111,7 @@ jobs:
           PE_MAINTAINED: ${{ inputs.maintained }}
           PE_HOST_ID: ${{ inputs.host-id }}
           PE_HOST_NAME: ${{ inputs.host-name }}
-          PE_DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
+          PE_DRY_RUN: ${{ (inputs.dry-run || inputs.cor-artifact != '') && 'true' || 'false' }}
           REGISTRY: ${{ job.workflow_repository }}
           REGISTRY_APP_ID: ${{ inputs.app-id }}
           REGISTRY_APP_KEY: ${{ secrets.REGISTRY_APP_KEY }}

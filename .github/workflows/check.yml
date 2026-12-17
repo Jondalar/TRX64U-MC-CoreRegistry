@@ -40,6 +40,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | {filename, status}' | jq -s . > changed.json
       - name: Check
+        # the .cor check fetches the newest SDK release's tools (base/tools/sdktools.py, T321 S1); the token only lifts the API's rate limit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 -I base/tools/checkpr.py --head head --base base --files changed.json
   decide:
     # Way 2: a trusted maintainer's signed entry (the author may be a GitHub App bot, `<slug>[bot]`). Anything else waits for the team's review (this job then ends green with merge=false).

@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""The SDK tools of the .cor check (T321 S1): cor_pack.py, descrec.py and libtab.py (with the other modules of the SDK's tools/) and
+gateware/host.toml come from the newest SDK release of MultiCore's builds repository, at each run. This repository holds no copy of them.
+
+The newest release is MultiCore's rule (its tools/sdk_pin.py newest_release, T303 D10): the highest X.Y.Z among the releases whose tag is
+exactly sdk-X.Y.Z, that are not drafts and that list both trx64-sdk-X.Y.Z.tar.gz and SHA256SUMS; the version decides, not the date.
+The tarball's SHA-256 must equal its line in the release's SHA256SUMS and, when GitHub gives one, the asset's digest. Only VERSION, the
+files directly in tools/ and gateware/ are unpacked, into a temporary folder that lives as long as the process; the modules are imported
+from there, and descrec must read that folder's gateware/host.toml. VERSION's `sdk` must be the tag's version.
+
+  REGISTRY_SDK_TARBALL     a local trx64-sdk-X.Y.Z.tar.gz, or a folder that holds one, instead of the release (tests, offline): the
+                           SHA256SUMS beside it must list it with its SHA-256
+  REGISTRY_SDK_REPOSITORY  owner/name of the builds repository (default: `repository` of sdk.toml, beside tools/)
+  RELEASES_API             API base (default https://api.github.com); GH_TOKEN optional (the API's rate limit), dropped when refused
+
+  python3 -I tools/sdktools.py                 name the release the check would take, and check its tarball
+  python3 -I tools/sdktools.py --fetch DIR     put that release's tarball and SHA256SUMS into DIR (the tests read .sdk/ by default)
+"""
+import atexit
+import hashlib
+import http.client
+import importlib
+import json
+import os
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+import time
+import tomllib
+import urllib.error
+import urllib.request
+
+from common import OWNER_PAT, REPO_PAT
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+API = "https://api.github.com"
+TAG_RE = re.compile(r"^sdk-([0-9]+)\.([0-9]+)\.([0-9]+)$")
+TARBALL_RE = re.compile(r"^trx64-sdk-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$")
+MAX_TARBALL = 64 * 1024 * 1024
+MODULES = ("cor_pack", "descrec", "libtab")
+TRIES = 4
+
+_loaded = {}
+
+
+class SdkError(Exception):
+    pass
+
+
+def repository(env=None):
+    """REGISTRY_SDK_REPOSITORY, else `repository` of sdk.toml: owner/name of the builds repository that holds the SDK releases."""
+    env = os.environ if env is None else env
+    r = env.get("REGISTRY_SDK_REPOSITORY")
+    if not r:
+        try:
+            with open(os.path.join(ROOT, "sdk.toml"), "rb") as f:
+                r = tomllib.load(f).get("repository")
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            raise SdkError("sdk.toml: %s" % e)
+    if not isinstance(r, str) or not re.fullmatch(r"%s/%s" % (OWNER_PAT, REPO_PAT), r):
+        raise SdkError("the SDK's repository %r is not owner/name" % (r,))
+    return r
+
+
+def tarball_of(version):
+    return "trx64-sdk-%s.tar.gz" % version
+
+
+def newest(releases):
+    """(tag, version) of the newest complete sdk-X.Y.Z among GitHub's release objects, or None."""
+    best = None
+    for r in releases:
+        m = TAG_RE.match(r.get("tag_name") or "")
+        names = {a.get("name") for a in r.get("assets") or []}
+        if not m or r.get("draft") or "SHA256SUMS" not in names or tarball_of("%s.%s.%s" % m.groups()) not in names:
+            continue
+        v = tuple(int(x) for x in m.groups())
+        if best is None or v > best[1]:
+            best = (r["tag_name"], v)
+    return None if best is None else (best[0], "%d.%d.%d" % best[1])
+
+
+def _wait(i):
+    return min(60.0, float(os.environ.get("FETCH_RETRY_WAIT", "5")) * (2 ** i))
+
+
+def _open(url, token="", api=False):
+    hdr = {"User-Agent": "trx64-registry"}
+    if api:
+        hdr["Accept"] = "application/vnd.github+json"
+    if token:
+        hdr["Authorization"] = "Bearer " + token
+    return urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=60)
+
+
+def _retry(what, fn):
+    last = ""
+    for i in range(TRIES):
+        try:
+            return fn()
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code != 429:
+                raise SdkError("%s: HTTP %d" % (what, e.code))
+            last = "HTTP %d" % e.code
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            last = str(e) or type(e).__name__
+        if i + 1 < TRIES:
+            time.sleep(_wait(i))
+    raise SdkError("%s: %s (%d tries)" % (what, last, TRIES))
+
+
+def list_releases(repo, api=API, token=""):
+    """The builds repository's releases (at most 300), as the API lists them. A token the API refuses is dropped (the repository is public)."""
+    out = []
+    for page in (1, 2, 3):
+        url = "%s/repos/%s/releases?per_page=100&page=%d" % (api.rstrip("/"), repo, page)
+        got = None
+        for tok in ([token, ""] if token else [""]):
+            def get():
+                with _open(url, tok, api=True) as r:
+                    return json.load(r)
+            try:
+                got = _retry(url, get)
+                break
+            except SdkError:
+                if not tok:
+                    raise
+        out += got
+        if len(got) < 100:
+            break
+    return out
+
+
+def download(url, dest, limit=MAX_TARBALL):
+    """url into dest; returns its SHA-256."""
+    def get():
+        h, n = hashlib.sha256(), 0
+        with _open(url) as r, open(dest, "wb") as f:
+            for b in iter(lambda: r.read(1 << 20), b""):
+                n += len(b)
+                if n > limit:
+                    raise SdkError("%s is larger than %d MiB" % (url.rsplit("/", 1)[-1], limit >> 20))
+                h.update(b)
+                f.write(b)
+        return h.hexdigest()
+    return _retry(url, get)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def sums(text):
+    out = {}
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) == 2 and re.fullmatch(r"[0-9a-f]{64}", f[0]):
+            out[f[1].lstrip("*")] = f[0]
+    return out
+
+
+def check_sha(name, got, sums_text, digest=""):
+    """Stop unless `got` is the SHA-256 SHA256SUMS lists for `name` and, when given, GitHub's digest ("sha256:<hex>")."""
+    want = sums(sums_text).get(name)
+    if not want:
+        raise SdkError("SHA256SUMS does not list %s" % name)
+    if want != got:
+        raise SdkError("%s has SHA-256 %s, SHA256SUMS says %s" % (name, got, want))
+    if digest and digest != "sha256:" + got:
+        raise SdkError("%s has SHA-256 %s, GitHub lists %s" % (name, got, digest))
+
+
+def fetch_release(dest, repo, api=API, token="", lister=list_releases, get=download):
+    """The newest SDK release's SHA256SUMS and tarball into dest, checked. Returns {release, repository, tarball, sha256, path}."""
+    rels = lister(repo, api=api, token=token)
+    best = newest(rels)
+    if best is None:
+        raise SdkError("%s lists no complete sdk-X.Y.Z release (tarball and SHA256SUMS)" % repo)
+    tag, version = best
+    rel = next(r for r in rels if r.get("tag_name") == tag)
+    assets = {a["name"]: a for a in rel.get("assets") or []}
+    name = tarball_of(version)
+    sp = os.path.join(dest, "SHA256SUMS")
+    got = get(assets["SHA256SUMS"]["browser_download_url"], sp, limit=1 << 20)
+    d = assets["SHA256SUMS"].get("digest") or ""
+    if d and d != "sha256:" + got:
+        raise SdkError("%s SHA256SUMS has SHA-256 %s, GitHub lists %s" % (tag, got, d))
+    tp = os.path.join(dest, name)
+    got = get(assets[name]["browser_download_url"], tp)
+    with open(sp, encoding="utf-8") as f:
+        check_sha(name, got, f.read(), assets[name].get("digest") or "")
+    return {"release": tag, "repository": repo, "tarball": name, "sha256": got, "path": tp}
+
+
+def local_tarball(where):
+    """A local tarball (a file, or the one trx64-sdk-*.tar.gz of a folder), checked against the SHA256SUMS beside it."""
+    if os.path.isdir(where):
+        names = sorted(n for n in os.listdir(where) if TARBALL_RE.match(n))
+        if len(names) != 1:
+            raise SdkError("%s holds %d SDK tarballs (%s), not one: python3 -I tools/sdktools.py --fetch %s" % (where, len(names), ", ".join(names) or "none", where))
+        where = os.path.join(where, names[0])
+    if not os.path.isfile(where):
+        raise SdkError("%s does not exist: python3 -I tools/sdktools.py --fetch <folder> puts the newest SDK release there" % where)
+    name = os.path.basename(where)
+    m = TARBALL_RE.match(name)
+    if not m:
+        raise SdkError("%s is not named trx64-sdk-X.Y.Z.tar.gz" % name)
+    sp = os.path.join(os.path.dirname(where), "SHA256SUMS")
+    if not os.path.isfile(sp):
+        raise SdkError("no SHA256SUMS beside %s" % where)
+    got = sha256(where)
+    with open(sp, encoding="utf-8") as f:
+        check_sha(name, got, f.read())
+    return {"release": "sdk-%s" % m.group(1), "repository": "local %s" % os.path.dirname(os.path.abspath(where)), "tarball": name, "sha256": got,
+            "path": where}
+
+
+def _wanted(rel):
+    """VERSION, a file directly in tools/ or in gateware/ (rel: the path below the top folder)."""
+    parts = rel.split("/")
+    return rel == "VERSION" or (len(parts) == 2 and parts[0] in ("tools", "gateware") and parts[1] not in ("", ".", ".."))
+
+
+def unpack(tgz, version, dest):
+    """The files the check reads (_wanted) of the tarball into dest/trx64-sdk-<version>/; returns that folder. Regular files only,
+    every name below the top folder, no absolute or .. path."""
+    top = "trx64-sdk-%s" % version
+    with tarfile.open(tgz) as t:
+        for mem in t.getmembers():
+            n = mem.name
+            if os.path.isabs(n) or ".." in n.split("/") or not (n == top or n.startswith(top + "/")):
+                raise SdkError("%s holds the path %r outside %s/" % (os.path.basename(tgz), n, top))
+            rel = n[len(top) + 1:]
+            if not mem.isfile() or not _wanted(rel):
+                continue
+            out = os.path.join(dest, top, *rel.split("/"))
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            src = t.extractfile(mem)
+            with open(out, "wb") as f:
+                shutil.copyfileobj(src, f)
+    root = os.path.join(dest, top)
+    v = {}
+    try:
+        for line in open(os.path.join(root, "VERSION"), encoding="utf-8"):
+            k, _, val = line.strip().partition(" ")
+            v[k] = val.strip()
+    except OSError:
+        raise SdkError("%s has no VERSION" % os.path.basename(tgz))
+    if v.get("sdk") != version:
+        raise SdkError("%s's VERSION says sdk %s" % (os.path.basename(tgz), v.get("sdk")))
+    for m in MODULES:
+        if not os.path.isfile(os.path.join(root, "tools", m + ".py")):
+            raise SdkError("%s has no tools/%s.py" % (os.path.basename(tgz), m))
+    if not os.path.isfile(os.path.join(root, "gateware", "host.toml")):
+        raise SdkError("%s has no gateware/host.toml" % os.path.basename(tgz))
+    return root
+
+
+def prepare(work, env=None, lister=list_releases, get=download):
+    """The tarball (REGISTRY_SDK_TARBALL, else the newest release) checked and unpacked below work: (facts, the unpacked folder)."""
+    env = os.environ if env is None else env
+    if env.get("REGISTRY_SDK_TARBALL"):
+        facts = local_tarball(env["REGISTRY_SDK_TARBALL"])
+    else:
+        facts = fetch_release(work, repository(env), env.get("RELEASES_API") or API, env.get("GH_TOKEN", ""), lister, get)
+    return facts, unpack(facts["path"], facts["release"][len("sdk-"):], work)
+
+
+def load(env=None):
+    """The SDK's cor_pack module, prepared and imported once per process; its descrec reads the SDK's gateware/host.toml."""
+    if "cor_pack" in _loaded:
+        return _loaded["cor_pack"]
+    work = tempfile.mkdtemp(prefix="registry-sdk-")
+    atexit.register(shutil.rmtree, work, True)
+    try:
+        facts, root = prepare(work, env)
+    except (SdkError, OSError, tarfile.TarError) as e:
+        raise SdkError("the SDK tools for the .cor check: %s" % e)
+    tools = os.path.join(root, "tools")
+    for m in MODULES:
+        f = getattr(sys.modules.get(m), "__file__", None)
+        if m in sys.modules and not (f and os.path.realpath(f).startswith(os.path.realpath(tools) + os.sep)):
+            raise SdkError("a module %s from %s is loaded already; the .cor check takes the SDK's" % (m, f))
+    sys.path.insert(0, tools)
+    cp = importlib.import_module("cor_pack")
+    host = os.path.realpath(os.path.join(root, "gateware", "host.toml"))
+    if os.path.realpath(cp.descrec.HOST_TOML_A) != host:
+        raise SdkError("the SDK's descrec reads %s, not the SDK's gateware/host.toml" % cp.descrec.HOST_TOML_A)
+    print("sdktools: %s (%s), %s sha256 %s, checked" % (facts["release"], facts["repository"], facts["tarball"], facts["sha256"]), file=sys.stderr)
+    _loaded.update(cor_pack=cp, facts=dict(facts, root=root))
+    return cp
+
+
+def facts():
+    """What load() took: release, repository, tarball, sha256, path, root; {} before the first load."""
+    return dict(_loaded.get("facts") or {})
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--fetch":
+        dest = argv[1]
+        os.makedirs(dest, exist_ok=True)
+        with tempfile.TemporaryDirectory() as td:
+            f = fetch_release(td, repository(), os.environ.get("RELEASES_API") or API, os.environ.get("GH_TOKEN", ""))
+            for n in os.listdir(dest):
+                if TARBALL_RE.match(n):
+                    os.remove(os.path.join(dest, n))
+            shutil.copyfile(os.path.join(td, "SHA256SUMS"), os.path.join(dest, "SHA256SUMS"))
+            shutil.copyfile(f["path"], os.path.join(dest, f["tarball"]))
+        print("sdktools: %s %s sha256 %s into %s" % (f["release"], f["tarball"], f["sha256"], dest))
+        return 0
+    if argv:
+        print(__doc__)
+        return 2
+    load()
+    f = facts()
+    print("sdktools: the .cor check takes %s of %s: %s sha256 %s" % (f["release"], f["repository"], f["tarball"], f["sha256"]))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SdkError as e:
+        sys.exit("sdktools: %s" % e)

@@ -74,7 +74,7 @@ idcode = "0362c093"            # 50T 0362c093, 100T 03631093
 The URL must be exactly `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`, a release asset of a published full release (not a draft, not a pre-release) of any GitHub repository; the check reads `GET repos/<owner>/<repo>/releases/tags/<tag>` and is red otherwise; it is not compared with `repository`. `.cfw` and `.ue2` files are not accepted, and the extension must fit the kind (`.cor`, `.txu` for host) (a tag containing `/` is not supported). An entry file is at most 4 KiB, a `.sig` file at most 2 KiB, a pull request changes at most 10 entries. A pull request that adds a binary file is refused.
 
 **Way 1, pull request.** Open a pull request with your entry. The check downloads the file, compares size and SHA-256, runs `cor_pack.py check`
-on it (id, version and part against the manifest), reads its install hooks (every path inside the core's folder, a ROM `fetch` URL only from a host
+of the newest SDK release on it (id, version and part against the manifest; see "The SDK's tools" below), reads its install hooks (every path inside the core's folder, a ROM `fetch` URL only from a host
 in `free-sources.toml`), and the team reviews and merges. An entry of the kind `host`, `maintainers.toml` and `free-sources.toml` need Alex's approval (code owner).
 To take over an orphaned core, open a pull request that changes `maintainer` (and `state`); the team merges it.
 
@@ -104,7 +104,7 @@ Inputs (strings, except `dry-run`):
 
 | Input | Default | |
 |---|---|---|
-| `release` | required | tag of the published release; several tags separated by spaces give one call for a repository with a release per core |
+| `release` | required (without `cor-artifact`) | tag of the published release; several tags separated by spaces give one call for a repository with a release per core |
 | `release-repository` | the caller's repository | where that release is |
 | `project` | the caller's repository | the entries' `repository`, the project page |
 | `maintainer` | the caller's repository owner | the person the entries name; for a repository owned by an organization pass `maintainer: <person>`, else the owner is no person in `maintainers.toml` and every pull request waits for the team |
@@ -113,6 +113,7 @@ Inputs (strings, except `dry-run`):
 | `host-id`, `host-name` | none | set: a `.txu` of the release gives one host entry with that id (it starts `host-`) and name; a host version that is not SemVer gets no host entry |
 | `app-id` | none | the GitHub App's id, from the caller's variable (`vars` cannot be passed as secrets) |
 | `dry-run` | `false` | write the files as the artifact `registry-entries` and open nothing |
+| `cor-artifact` | none | instead of a release: the name pattern of artifacts of the calling run that hold `.cor` files (e.g. `deliver-*`); every `.cor` in them passes the checks above as a dry run, so a build shows a refusal before its tag exists; `release`, if given, is the tag the written entries' URL names (else `unreleased`) |
 
 Secrets, all optional: `REGISTRY_APP_KEY`, `REGISTRY_TOKEN`, `REGISTRY_SSH_KEY`. A caller under another owner cannot use `secrets: inherit`: pass them by name, as below.
 Sender, first match: `app-id` with `REGISTRY_APP_KEY` (an installation token for this repository alone; the branch goes into this repository, the author is `<slug>[bot]`);
@@ -120,8 +121,21 @@ else `REGISTRY_TOKEN`, a classic token with the scope `public_repo` (a fork of t
 else the files are the artifact `registry-entries`, a `::warning::` and the job stays green.
 
 Pin the call to a commit: `uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>`. The workflow checks out its own code at that same commit
-(`job.workflow_repository`, `job.workflow_sha`), so the pin fixes the tools too. The registry published to is the repository that holds the called workflow: a copy under another owner publishes to itself.
+(`job.workflow_repository`, `job.workflow_sha`), so the pin fixes the workflow and the registry's rules. It does not fix the SDK's tools the `.cor` check runs:
+those come from the newest SDK release at each run (below). A commit from before that change keeps its own frozen copy. The registry published to is the repository that holds the called workflow: a copy under another owner publishes to itself.
 The runner needs only `python3`, `openssl` and `ssh-keygen` (`ubuntu-latest`, no container).
+
+Check the `.cor` files of every build before a tag, in the same pipeline (the job that built them uploaded them as artifacts `deliver-<id>`):
+
+```yaml
+  registry_check:
+    needs: build
+    permissions:
+      contents: read
+    uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>
+    with:
+      cor-artifact: deliver-*
+```
 
 A single-core repository with its own releases:
 
@@ -180,10 +194,20 @@ An outside maintainer with a personal token (the example core's register script 
 ## Run the checks and tests locally
 
 ```
+python3 -I tools/sdktools.py --fetch .sdk      # once: the newest SDK release's tarball and SHA256SUMS for the tests (they need no network then)
 python3 -I -m unittest
 python3 -I tools/checkpr.py --head <checkout of the pull request> --base . --files changed.json
 python3 -I tools/buildindex.py --cores cores --out out
 ```
 
 A copy of this repository under another owner builds its own index from its own entries: no script holds the repository's name; it comes from
-`GITHUB_REPOSITORY`. The `.cor` check uses a vendored copy of MultiCore's `cor_pack.py` (`tools/vendor/SOURCE`).
+`GITHUB_REPOSITORY`.
+
+### The SDK's tools
+
+The `.cor` check runs MultiCore's `cor_pack.py`, `descrec.py` and `libtab.py` and reads its `gateware/host.toml`, all from the newest SDK release
+(`tools/sdktools.py`): the highest `sdk-X.Y.Z` of the builds repository `sdk.toml` names (`Jondalar/trx64mc-builds`) that is no draft and lists `trx64-sdk-X.Y.Z.tar.gz` and `SHA256SUMS` (MultiCore's
+own rule for its builds). The tarball must match its `SHA256SUMS` line and GitHub's digest; it is unpacked into a temporary folder for the run. This repository
+holds no copy of them, so a new SDK release reaches every check and every caller's pinned publish-entry commit from this change on without a commit here.
+`REGISTRY_SDK_TARBALL` points the check at a local tarball (or a folder holding one) with its `SHA256SUMS` beside it: the tests use `.sdk/`.
+`txu_pack.py` and `trx_pkg.py`, which the SDK does not carry, stay vendored (`tools/vendor/SOURCE`).

@@ -2,6 +2,7 @@ import os
 import unittest
 
 import corcheck
+import sdktools
 from tests.fixtures import desc_with_windows, make_cor
 
 
@@ -43,12 +44,13 @@ class CorCheckTest(unittest.TestCase):
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertIn("fpga", "\n".join(errs))
 
-    def test_s5_a_description_with_windows_needs_the_vendored_host_toml(self):
+    def test_s5_a_description_with_windows_reads_the_sdks_host_toml(self):
         c = make_cor(desc=desc_with_windows())
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertEqual(errs, [])
-        self.assertTrue(os.path.exists(corcheck.cor_pack.descrec.HOST_TOML_A))
-        self.assertEqual(os.path.normpath(corcheck.cor_pack.descrec.HOST_TOML_A), os.path.normpath(os.path.join(os.path.dirname(corcheck.__file__), "gateware", "host.toml")))
+        host = corcheck.cor_pack().descrec.HOST_TOML_A
+        self.assertTrue(os.path.exists(host))
+        self.assertEqual(os.path.realpath(host), os.path.realpath(os.path.join(sdktools.facts()["root"], "gateware", "host.toml")))
 
     def test_hooks_records_are_read_and_announced(self):
         c = make_cor(pre='[[step]]\ndo = "mkdir"\npath = "roms"\n', post='[[step]]\ndo = "ask"\ntext = "x"\n')
