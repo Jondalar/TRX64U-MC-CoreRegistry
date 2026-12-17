@@ -1,7 +1,8 @@
 The .cor check's tools are not vendored (T321 S1): tools/sdktools.py takes cor_pack.py, descrec.py and libtab.py (with the other files of the
 SDK's tools/) and gateware/host.toml from the newest sdk-X.Y.Z release of the builds repository sdk.toml names at each run, checks the tarball's SHA-256
-against the release's SHA256SUMS and GitHub's digest, and imports them from a temporary folder. The copies frozen on 2026-12-12 (MultiCore
-cb1dff519, descrec refusing base 4.2's job flag of a file type action) are gone.
+against the release's SHA256SUMS and GitHub's digest, and unpacks them into a temporary folder. Only tools/sdkchild.py, a child process without the
+caller's secrets, imports them from there. The copies frozen on 2026-12-12 (MultiCore cb1dff519, descrec refusing base 4.2's job flag of a file
+type action) are gone.
 
 tests/data/desc_keys.hex: MultiCore's tests/coreapp/golden/desc_keys.toml compiled with MultiCore's descrec (descrec.compile_text, as
 tests/coreapp/gen_bundle.py does; 1027 bytes, hex), the fixture of a description with windows. The SDK's descrec reads the same bytes.
@@ -10,7 +11,7 @@ Vendored, unchanged (publish-entry, T239.4.5 D13): txu_pack.py, trx_pkg.py, from
 (last change of both files: 43217a8bb091336a325df2cdeed38a9970df1cab). The SDK tarball does not carry them (checked on sdk-0.6.5).
 sha256 0f9c04d5788cc289460e8e1dc475d0ffc268604f130502b31aee08819d8e004f  txu_pack.py
 sha256 f930e21ba5853fbb23066893c71721f0118974c6e22f875919fe89ea86a4b827  trx_pkg.py
-tools/publish_entry.py reads the host entry's version and IDCODE with txu_pack.parse/verify and cor_pack.scan_config; the packing half of txu_pack is not called.
-txu_pack imports cor_pack (C.CorError, C.IDCODE_MASK, C.IDCODE_XC7A50T, C.full_bit, C.scan_config): publish_entry.txu_modules() loads the SDK's
-cor_pack first, so that import finds the SDK's.
+tools/publish_entry.py reads the host entry's version and IDCODE with txu_pack.parse/verify and cor_pack.scan_config, in the child (tools/sdkchild.py,
+op txu_read); the packing half of txu_pack runs only for the tests' inputs (op txu_pack). txu_pack imports cor_pack (C.CorError, C.IDCODE_MASK,
+C.IDCODE_XC7A50T, C.scan_config): the child loads the SDK's cor_pack first, so that import finds the SDK's. No registry process imports txu_pack.
 Renew: copy the two files, write the new commit and hashes here.

@@ -211,3 +211,17 @@ own rule for its builds). The tarball must match its `SHA256SUMS` line and GitHu
 holds no copy of them, so a new SDK release reaches every check and every caller's pinned publish-entry commit from this change on without a commit here.
 `REGISTRY_SDK_TARBALL` points the check at a local tarball (or a folder holding one) with its `SHA256SUMS` beside it: the tests use `.sdk/`.
 `txu_pack.py` and `trx_pkg.py`, which the SDK does not carry, stay vendored (`tools/vendor/SOURCE`).
+
+No registry process imports the SDK's code. Every call into it (the `.cor` check, the reading of a `.txu`, and the tests' writers) runs
+`tools/sdkchild.py` in a child process: the file goes in on stdin, the result comes back as JSON on stdout, and the findings and exit codes are
+the ones the check always gave. The child's environment is the caller's without `REGISTRY_SSH_KEY`, `REGISTRY_TOKEN`, `REGISTRY_APP_KEY`,
+`GITHUB_TOKEN`, `GH_TOKEN`, `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `SSH_AUTH_SOCK` and every
+variable whose name holds `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`. Before it imports the SDK the child
+limits itself: it can start no process (`RLIMIT_NPROC` 0, so nothing of it outlives its result), write no byte into a file (`RLIMIT_FSIZE` 0)
+and, on Linux, gain no privilege through `sudo` (`PR_SET_NO_NEW_PRIVS`). On Linux the calling process is non-dumpable before its first child,
+so the child cannot read its `/proc/<pid>/environ`; the workflows `exec` python, so no shell with the secrets stays behind.
+No secret is in a file while a child runs: publish-entry writes `REGISTRY_SSH_KEY` and `REGISTRY_APP_KEY` to their 0600 files only when it
+signs and opens the pull requests, after every check; no checkout keeps a credential (`persist-credentials: false`).
+The child can still create empty files, links and names (a link in a folder of `PATH`, a file renamed over the runner's `GITHUB_ENV`), so
+nothing that holds a secret runs after it on the same runner without a guard: publish-entry looks up ssh-keygen and openssl before the first
+child and drops `tools/` from its module path; the tests of `publish.yml` run in a job of their own, without a write token or a secret.

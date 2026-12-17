@@ -20,7 +20,9 @@ every setting comes from the environment (the workflow passes the caller's input
   REGISTRY_API, RELEASES_API   API bases (tests)
 
 The .cor check takes cor_pack.py, descrec.py, libtab.py and gateware/host.toml from the newest SDK release (tools/sdktools.py, T321 S1), so a caller's pinned
-commit of this workflow no longer freezes them; txu_pack.py and trx_pkg.py (the SDK does not carry them) are in tools/vendor.
+commit of this workflow no longer freezes them; txu_pack.py and trx_pkg.py (the SDK does not carry them) are in tools/vendor. This process holds the
+secrets and imports none of them: the .cor check and the .txu reading run in a child process whose environment holds no secret (tools/sdkchild.py),
+before any key is written to a file (step 3 signs, after step 2). ssh-keygen and openssl are found on PATH before the first child runs.
 
 1. Every release must be a published full release (not a draft, not a pre-release) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
    digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
@@ -38,6 +40,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,7 +52,6 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "vendor"))
 import corcheck  # noqa: E402
 import corhooks  # noqa: E402
 import entry as entrymod  # noqa: E402
@@ -271,27 +273,20 @@ def cor_entry(cfg, tag, path, hosts, say):
     return entry_of(cfg, tag, path, "core", cid, m.get("name") or cid, state, version, part, m["idcode"].lower())
 
 
-def txu_modules():
-    """(cor_pack, txu_pack): the SDK's cor_pack first, so that the `import cor_pack` of the vendored txu_pack finds it loaded."""
-    C = corcheck.cor_pack()
-    import txu_pack as T
-    return C, T
-
-
 def txu_entry(cfg, tag, path, say):
+    """The host entry of one .txu: the vendored txu_pack reads it on the SDK's cor_pack, in the child (tools/sdkchild.py, op txu_read)."""
     n = os.path.basename(path)
     with open(path, "rb") as f:
         blob = f.read()
-    C, T = txu_modules()
     try:
-        m = T.parse(blob)
-        T.verify(blob, m)
-        hp = [q for q in m["parts"] if q["kind"] == T.KIND_HOST]
-        if not hp:
-            die("%s has no host part" % n)
-        idcode, _ = C.scan_config(blob[hp[0]["off"]:hp[0]["off"] + hp[0]["size"]])
-    except (T.TxuError, C.CorError) as e:
+        m = sdktools.call("txu_read", blob)
+    except sdktools.ToolError as e:
         die("%s: %s" % (n, e))
+    if "refused" in m:
+        die("%s: %s" % (n, m["refused"]))
+    if m.get("no_host"):
+        die("%s has no host part" % n)
+    idcode = m["idcode"]
     if idcode is None:
         die("%s: no IDCODE in the host bitstream" % n)
     if not entrymod.SEMVER_RE.fullmatch(m["version"]):
@@ -366,6 +361,16 @@ def plan(entries, sender, key):
     return out
 
 
+PROGRAMS = {}                # ssh-keygen and openssl as PATH named them before the first child ran (programs())
+
+
+def programs():
+    """ssh-keygen and openssl, looked up on PATH once, before the SDK's child runs: a file or link the child placed in a folder of PATH is not taken."""
+    if not PROGRAMS:
+        PROGRAMS.update({n: shutil.which(n) for n in ("ssh-keygen", "openssl")})
+    return PROGRAMS
+
+
 def _keyfile(td, name, text):
     k = os.path.join(td, name)
     fd = os.open(k, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -379,8 +384,11 @@ def sign(path, key):
         os.remove(path + ".sig")        # ssh-keygen -Y sign will not overwrite
     with tempfile.TemporaryDirectory() as td:
         k = _keyfile(td, "key", key)
+        exe = programs()["ssh-keygen"]
         try:
-            r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+            if not exe:
+                raise FileNotFoundError("ssh-keygen")
+            r = subprocess.run([exe, "-Y", "sign", "-f", k, "-n", NAMESPACE, path], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         except FileNotFoundError:
             die("ssh-keygen is not installed in this environment: the entries cannot be signed")
         except subprocess.TimeoutExpired:
@@ -433,8 +441,11 @@ def app_jwt(app_id, pem, now=None):
     body = b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}, separators=(",", ":")).encode())
     with tempfile.TemporaryDirectory() as td:
         k = _keyfile(td, "key.pem", pem)
+        exe = programs()["openssl"]
         try:
-            r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", k], input=("%s.%s" % (head, body)).encode(), capture_output=True)
+            if not exe:
+                raise FileNotFoundError("openssl")
+            r = subprocess.run([exe, "dgst", "-sha256", "-sign", k], input=("%s.%s" % (head, body)).encode(), capture_output=True)
         except FileNotFoundError:
             die("openssl is not installed in this environment: no app token")
         if r.returncode != 0:
@@ -656,6 +667,7 @@ def main(env=None):
         die("free-sources.toml: %s" % e)
     if errs:
         die("; ".join(errs))
+    programs()
     api = None if cor_dir else Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
     with tempfile.TemporaryDirectory() as td:
         try:
@@ -675,4 +687,6 @@ def main(env=None):
 
 
 if __name__ == "__main__":
+    # every registry module is loaded: a later import (the standard library's) never looks into tools/, where the SDK's child can place links
+    sys.path[:] = [p for p in sys.path if p != HERE]
     sys.exit(main())

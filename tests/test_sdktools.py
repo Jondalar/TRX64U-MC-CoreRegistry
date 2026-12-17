@@ -2,14 +2,18 @@
 Synthetic tarballs and a fake releases listing; no network."""
 import hashlib
 import io
+import json
 import os
 import shutil
+import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import corcheck
 import sdktools
+from tests.fixtures import fake_sdk, make_cor, using_sdk
 
 TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
 
@@ -130,16 +134,85 @@ class Local(unittest.TestCase):
 
 
 class Loaded(unittest.TestCase):
-    def test_the_check_runs_the_sdks_cor_pack_and_no_vendored_copy_is_left(self):
-        cp = corcheck.cor_pack()
-        f = sdktools.facts()
-        self.assertTrue(os.path.realpath(cp.__file__).startswith(os.path.realpath(f["root"]) + os.sep))
-        self.assertTrue(os.path.realpath(cp.descrec.__file__).startswith(os.path.realpath(f["root"]) + os.sep))
-        self.assertTrue(os.path.realpath(cp.libtab.__file__).startswith(os.path.realpath(f["root"]) + os.sep))
-        self.assertEqual(os.path.realpath(cp.descrec.HOST_TOML_A), os.path.realpath(os.path.join(f["root"], "gateware", "host.toml")))
+    def test_the_check_runs_the_sdks_cor_pack_in_a_child_and_no_vendored_copy_is_left(self):
+        f = sdktools.ready()
+        root = os.path.realpath(f["root"]) + os.sep
+        for m in sdktools.MODULES:
+            self.assertTrue(os.path.realpath(f[m]).startswith(root), m)
+        self.assertEqual(os.path.realpath(f["host_toml"]), os.path.realpath(os.path.join(f["root"], "gateware", "host.toml")))
+        for m in sdktools.MODULES:                  # the facts come from the child: no registry process imports the SDK
+            self.assertNotIn(m, sys.modules)
         for n in ("vendor/cor_pack.py", "vendor/descrec.py", "vendor/libtab.py", "gateware/host.toml"):
             self.assertFalse(os.path.exists(os.path.join(TOOLS, n)), n)
-        print("PASS T321 S1: cor_pack, descrec, libtab and host.toml of the check are the SDK tarball's (%s); tools/ holds no copy of them" % f["release"])
+        print("PASS T321 S1: cor_pack, descrec, libtab and host.toml of the check are the SDK tarball's (%s), loaded in the child only; tools/ holds no copy of them" % f["release"])
+
+
+# A fake SDK's cor_pack: its parse reports, as the text of a CorError, the environment it sees and what the child may still do.
+SPY = r"""
+import json, os, sys
+class CorError(Exception):
+    pass
+def _try(fn):
+    try:
+        fn()
+        return True
+    except OSError:
+        return False
+def _fork():
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+def _write():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "planted"), "w") as f:
+        f.write("x")
+def _parent():
+    with open("/proc/%d/environ" % os.getppid(), "rb") as f:
+        f.read()
+def parse(blob):
+    out = {"env": dict(os.environ), "fork": _try(_fork), "write": _try(_write)}
+    out["parent_environ"] = _try(_parent) if sys.platform.startswith("linux") else None
+    raise CorError(json.dumps(out))
+"""
+
+SECRETS = {n: "s3cr3t-value-%d" % i for i, n in enumerate((
+    "REGISTRY_SSH_KEY", "REGISTRY_TOKEN", "REGISTRY_APP_KEY", "GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL", "SSH_AUTH_SOCK", "npm_auth_token", "MY_API_KEY", "SOME_SECRET", "DB_PASSWORD", "Gpg_Passwd", "AWS_CREDENTIALS"))}
+
+
+class Child(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_the_sdks_code_sees_no_secret_and_cannot_fork_write_or_read_the_parent(self):
+        cor = make_cor()
+        root = fake_sdk(os.path.join(self.tmp, "sdk"), SPY)
+        with mock.patch.dict(os.environ, dict(SECRETS, REGISTRY_PROBE_HARMLESS="seen")), using_sdk(root):
+            _, errs = corcheck.check(cor, "demo", "1.0.0", "t50")
+        self.assertEqual(len(errs), 1, errs)
+        self.assertTrue(errs[0].startswith("cor_pack check: "), errs)
+        got = json.loads(errs[0][len("cor_pack check: "):])
+        self.assertEqual(got["env"].get("REGISTRY_PROBE_HARMLESS"), "seen")        # control: the dump is the child's environment
+        leaked = sorted(k for k in got["env"] if k in SECRETS or got["env"][k] in SECRETS.values())
+        self.assertEqual(leaked, [])
+        self.assertEqual(sorted(sdktools.child_env(SECRETS)), [])
+        self.assertFalse(got["write"])
+        self.assertFalse(os.path.exists(os.path.join(root, "tools", "planted")) and os.path.getsize(os.path.join(root, "tools", "planted")))
+        if os.geteuid() != 0:                       # root is not bound by RLIMIT_NPROC
+            self.assertFalse(got["fork"])
+        if sys.platform.startswith("linux"):
+            self.assertFalse(got["parent_environ"])
+        print("PASS T321 S1: the SDK's code runs in a child that sees none of %d secret variables (control variable seen), cannot fork or write a file%s"
+              % (len(SECRETS), ", cannot read the parent's /proc/<pid>/environ" if sys.platform.startswith("linux") else ""))
+
+    def test_a_child_that_gives_no_result_is_no_finding_but_an_sdk_error(self):
+        cor = make_cor()
+        root = fake_sdk(os.path.join(self.tmp, "sdk"), "import os\nclass CorError(Exception):\n    pass\ndef parse(blob):\n    os._exit(3)\n")
+        with using_sdk(root):
+            with self.assertRaises(sdktools.SdkError) as c:
+                corcheck.check(cor, "demo", "1.0.0", "t50")
+        self.assertIn("exit code 3 and no result", str(c.exception))
 
 
 if __name__ == "__main__":

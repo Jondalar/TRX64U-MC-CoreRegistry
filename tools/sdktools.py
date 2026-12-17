@@ -5,8 +5,15 @@ gateware/host.toml come from the newest SDK release of MultiCore's builds reposi
 The newest release is MultiCore's rule (its tools/sdk_pin.py newest_release, T303 D10): the highest X.Y.Z among the releases whose tag is
 exactly sdk-X.Y.Z, that are not drafts and that list both trx64-sdk-X.Y.Z.tar.gz and SHA256SUMS; the version decides, not the date.
 The tarball's SHA-256 must equal its line in the release's SHA256SUMS and, when GitHub gives one, the asset's digest. Only VERSION, the
-files directly in tools/ and gateware/ are unpacked, into a temporary folder that lives as long as the process; the modules are imported
-from there, and descrec must read that folder's gateware/host.toml. VERSION's `sdk` must be the tag's version.
+files directly in tools/ and gateware/ are unpacked, into a temporary folder that lives as long as the process; descrec must read that
+folder's gateware/host.toml. VERSION's `sdk` must be the tag's version.
+
+No registry process imports a module of the SDK. Each call (call(), ready()) runs tools/sdkchild.py in a child process that imports them
+from that folder; the request and the file go in on stdin, the result comes back as JSON on stdout. The child's environment is the
+caller's without the secrets (child_env: REGISTRY_SSH_KEY, REGISTRY_TOKEN, REGISTRY_APP_KEY, GITHUB_TOKEN, GH_TOKEN, ACTIONS_RUNTIME_TOKEN,
+ACTIONS_ID_TOKEN_REQUEST_TOKEN/URL, SSH_AUTH_SOCK and every name holding TOKEN, KEY, SECRET, PASSWORD, PASSWD, CREDENTIAL or AUTH).
+On Linux this process makes itself non-dumpable before the first child (the child cannot read its /proc/<pid>/environ); the child
+limits itself before it imports the SDK: no new process, no byte written to a file, no privilege from sudo (tools/sdkchild.py).
 
   REGISTRY_SDK_TARBALL     a local trx64-sdk-X.Y.Z.tar.gz, or a folder that holds one, instead of the release (tests, offline): the
                            SHA256SUMS beside it must list it with its SHA-256
@@ -19,11 +26,12 @@ from there, and descrec must read that folder's gateware/host.toml. VERSION's `s
 import atexit
 import hashlib
 import http.client
-import importlib
 import json
 import os
+import py_compile
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -32,7 +40,10 @@ import tomllib
 import urllib.error
 import urllib.request
 
-from common import OWNER_PAT, REPO_PAT
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)       # run as a script under -I (python3 -I tools/sdktools.py --fetch .sdk), common.py beside it is not on the path
+from common import OWNER_PAT, REPO_PAT, safe  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = "https://api.github.com"
@@ -41,6 +52,10 @@ TARBALL_RE = re.compile(r"^trx64-sdk-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$")
 MAX_TARBALL = 64 * 1024 * 1024
 MODULES = ("cor_pack", "descrec", "libtab")
 TRIES = 4
+CHILD = os.path.join(_HERE, "sdkchild.py")
+CHILD_TIMEOUT = 300           # seconds for one call of the child
+PR_SET_DUMPABLE = 4
+FACTS = MODULES + ("host_toml", "bit_magic")      # what op facts of the child gives
 
 _loaded = {}
 
@@ -272,37 +287,106 @@ def prepare(work, env=None, lister=list_releases, get=download):
     return facts, unpack(facts["path"], facts["release"][len("sdk-"):], work)
 
 
-def load(env=None):
-    """The SDK's cor_pack module, prepared and imported once per process; its descrec reads the SDK's gateware/host.toml."""
-    if "cor_pack" in _loaded:
-        return _loaded["cor_pack"]
+SECRET_NAMES = ("REGISTRY_SSH_KEY", "REGISTRY_TOKEN", "REGISTRY_APP_KEY", "GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "SSH_AUTH_SOCK")
+SECRET_PARTS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH")
+
+
+def child_env(env=None):
+    """The environment of the SDK's child: the caller's, without SECRET_NAMES and without any name holding one of SECRET_PARTS (any case)."""
+    env = os.environ if env is None else env
+    return {k: v for k, v in env.items() if k.upper() not in SECRET_NAMES and not any(p in k.upper() for p in SECRET_PARTS)}
+
+
+class ToolError(Exception):
+    """An exception the SDK's code raised in the child: kind (its type name) and text."""
+
+    def __init__(self, kind, text):
+        super().__init__("%s: %s" % (kind, text))
+        self.kind, self.text = kind, text
+
+
+def _shield():
+    """Linux: this process becomes non-dumpable before its first child, so a process of the same user (the child) cannot read its
+    /proc/<pid>/environ, mem or fd, where the caller's secrets are. Once per process."""
+    if _loaded.get("shield") or not sys.platform.startswith("linux"):
+        return
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    u = ctypes.c_ulong
+    if libc.prctl(ctypes.c_int(PR_SET_DUMPABLE), u(0), u(0), u(0), u(0)) != 0:
+        raise SdkError("prctl(PR_SET_DUMPABLE, 0): errno %d; the SDK's code is not run" % ctypes.get_errno())
+    _loaded["shield"] = True
+
+
+def _spawn(root, op, blob=b"", **args):
+    """One call of tools/sdkchild.py on the SDK unpacked at root; returns its result. ToolError: the SDK's code raised; SdkError: the child gave no result."""
+    _shield()
+    req = json.dumps({"op": op, "root": root, "args": args}).encode() + b"\n" + blob
+    try:
+        p = subprocess.run([sys.executable, "-I", "-B", CHILD], input=req, capture_output=True, env=child_env(), cwd=root, timeout=CHILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise SdkError("the SDK's %s did not finish in %d s" % (op, CHILD_TIMEOUT))
+    except OSError as e:
+        raise SdkError("the SDK's child cannot start: %s" % e)
+    err = p.stderr.decode("utf-8", "replace").splitlines()
+    for line in err:
+        print("sdk| " + safe(line), file=sys.stderr)       # a prefix: a line of the SDK's cannot start a workflow command
+    try:
+        res = json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        res = None
+    if not isinstance(res, dict) or not ({"result", "error", "sdk_error"} & set(res)):
+        raise SdkError("the SDK's %s ended with exit code %d and no result%s" % (op, p.returncode, (": " + safe(err[-1])[:200]) if err else ""))
+    if "sdk_error" in res:
+        raise SdkError("the SDK's %s: %s" % (op, res["sdk_error"]))
+    if "error" in res:
+        raise ToolError(*res["error"])
+    return res["result"]
+
+
+def ready(env=None):
+    """The SDK, prepared once per process: the tarball checked and unpacked, then a child confirms that cor_pack, descrec and libtab load from
+    its tools/ and that descrec reads its gateware/host.toml. Returns the facts: release, repository, tarball, sha256, path, root and the child's facts."""
+    if "facts" in _loaded:
+        return dict(_loaded["facts"])
     work = tempfile.mkdtemp(prefix="registry-sdk-")
     atexit.register(shutil.rmtree, work, True)
     try:
         facts, root = prepare(work, env)
     except (SdkError, OSError, tarfile.TarError) as e:
         raise SdkError("the SDK tools for the .cor check: %s" % e)
-    tools = os.path.join(root, "tools")
-    own = {n for n in os.listdir(os.path.dirname(os.path.abspath(__file__))) if n.endswith(".py")}
-    clash = sorted(own & {n for n in os.listdir(tools) if n.endswith(".py")})
-    if clash:                       # the SDK's folder goes first on sys.path (cor_pack puts it there too): it must not shadow a module of the registry
-        raise SdkError("the SDK's tools/ holds %s, named like the registry's own tools" % ", ".join(clash))
+    for m in MODULES:              # compiled here, never run here: each child loads the bytecode instead of compiling the source again
+        try:
+            py_compile.compile(os.path.join(root, "tools", m + ".py"), doraise=True)
+        except (py_compile.PyCompileError, OSError):
+            pass                    # the child meets the same error and reports it
+    try:
+        got = _spawn(root, "facts")
+    except ToolError as e:
+        raise SdkError("the SDK tools for the .cor check: %s" % e)
+    if not isinstance(got, dict) or not all(isinstance(got.get(k), str) for k in FACTS):
+        raise SdkError("the SDK's child gave no facts (%s)" % ", ".join(FACTS))
+    got = {k: got[k] for k in FACTS}
+    tools = os.path.realpath(os.path.join(root, "tools")) + os.sep
     for m in MODULES:
-        f = getattr(sys.modules.get(m), "__file__", None)
-        if m in sys.modules and not (f and os.path.realpath(f).startswith(os.path.realpath(tools) + os.sep)):
-            raise SdkError("a module %s from %s is loaded already; the .cor check takes the SDK's" % (m, f))
-    sys.path.insert(0, tools)
-    cp = importlib.import_module("cor_pack")
+        if not os.path.realpath(got[m]).startswith(tools):
+            raise SdkError("the SDK's child loaded %s from %s, not from the SDK's tools/" % (m, got[m]))
     host = os.path.realpath(os.path.join(root, "gateware", "host.toml"))
-    if os.path.realpath(cp.descrec.HOST_TOML_A) != host:
-        raise SdkError("the SDK's descrec reads %s, not the SDK's gateware/host.toml" % cp.descrec.HOST_TOML_A)
+    if os.path.realpath(got["host_toml"]) != host:
+        raise SdkError("the SDK's descrec reads %s, not the SDK's gateware/host.toml" % got["host_toml"])
     print("sdktools: %s (%s), %s sha256 %s, checked" % (facts["release"], facts["repository"], facts["tarball"], facts["sha256"]), file=sys.stderr)
-    _loaded.update(cor_pack=cp, facts=dict(facts, root=root))
-    return cp
+    _loaded["facts"] = dict(facts, root=root, **got)
+    return dict(_loaded["facts"])
+
+
+def call(op, blob=b"", **args):
+    """tools/sdkchild.py's `op` on the SDK of ready(), in a child process (see there); raises ToolError or SdkError."""
+    return _spawn(ready()["root"], op, blob, **args)
 
 
 def facts():
-    """What load() took: release, repository, tarball, sha256, path, root; {} before the first load."""
+    """What ready() took; {} before it ran."""
     return dict(_loaded.get("facts") or {})
 
 
@@ -322,8 +406,7 @@ def main(argv):
     if argv:
         print(__doc__)
         return 2
-    load()
-    f = facts()
+    f = ready()
     print("sdktools: the .cor check takes %s of %s: %s sha256 %s" % (f["release"], f["repository"], f["tarball"], f["sha256"]))
     return 0
 

@@ -48,7 +48,7 @@ class CorCheckTest(unittest.TestCase):
         c = make_cor(desc=desc_with_windows())
         _, errs = corcheck.check(c, "demo", "1.0.0", "t50")
         self.assertEqual(errs, [])
-        host = corcheck.cor_pack().descrec.HOST_TOML_A
+        host = sdktools.facts()["host_toml"]           # what the child's descrec reads (op facts)
         self.assertTrue(os.path.exists(host))
         self.assertEqual(os.path.realpath(host), os.path.realpath(os.path.join(sdktools.facts()["root"], "gateware", "host.toml")))
 

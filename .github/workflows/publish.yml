@@ -1,5 +1,8 @@
 # On a push to the default branch, or started by the merge job of check.yml: test, build the index per part, publish both as assets of
 # the release `index`, regenerate the README. A dispatch from another ref publishes nothing.
+# The tests run the SDK's code (tools/sdktools.py, T321 S1), so they run in a job of their own, on a runner that holds no secret and no write token:
+# a file or link the SDK's code leaves on that runner (a folder of PATH, the runner's GITHUB_ENV file) never meets GH_TOKEN or README_DEPLOY_KEY.
+# The job publish takes the commit the tests ran on.
 name: publish
 on:
   push:
@@ -12,22 +15,40 @@ defaults:
     shell: bash
 permissions: {}
 jobs:
-  publish:
+  test:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: The commit under test
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: The newest SDK release for the tests (tools/sdktools.py, T321 S1; the tests read .sdk/ and need no network)
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tools/sdktools.py --fetch .sdk
       - name: Tests
         run: python3 -I -m unittest
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # the commit the tests ran on; no credential is kept in .git/config (the README push uses the deploy key, gh its GH_TOKEN)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.test.outputs.sha }}
+          persist-credentials: false
       - name: Build the index and the README
         run: python3 -I tools/buildindex.py --cores cores --out out --readme README.md
       - name: Publish the index files

@@ -6,6 +6,8 @@
 # Every input reaches the script through env, never through the command line.
 # The .cor check takes its tools (cor_pack.py, descrec.py, libtab.py, gateware/host.toml) from the newest SDK release at each run
 # (tools/sdktools.py, T321 S1): a pinned commit of this workflow pins the workflow and the registry's rules, not the SDK's tools.
+# That code runs in a child process whose environment holds none of the secrets (tools/sdkchild.py), before any key is written to a file;
+# the step execs python, so no shell stays behind with the secrets in its environment.
 # With cor-artifact the call checks the .cor files a build of the calling run made, before any tag or release (T321 S3).
 name: publish-entry
 on:
@@ -119,7 +121,7 @@ jobs:
           REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
           GH_TOKEN: ${{ github.token }}
           OUT_DIR: ${{ runner.temp }}/registry-entries
-        run: python3 -I registry/tools/publish_entry.py
+        run: exec python3 -I registry/tools/publish_entry.py
       - name: The files, when no pull request was opened
         if: always() && steps.publish.outputs.files-only == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

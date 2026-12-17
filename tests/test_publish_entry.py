@@ -13,9 +13,7 @@ import unittest
 import publish_entry as P
 import sigverify
 from common import PARTS
-from tests.fixtures import full_bit, make_cor
-
-T = P.txu_modules()[1]       # the vendored txu_pack, on the SDK's cor_pack (tools/sdktools.py)
+from tests.fixtures import full_bit, make_cor, make_txu
 
 HAVE_SSH = shutil.which("ssh-keygen") is not None
 HAVE_SSL = shutil.which("openssl") is not None
@@ -212,7 +210,7 @@ class Entries(Base):
         self.assertIn("registry's rules", str(c.exception))
 
     def txu(self, version="0.3.3", idcode=0x0362C093):
-        return T.pack(full_bit(idcode), None, version, "1a2b3c4d5e6f708")
+        return make_txu(full_bit(idcode), version)
 
     def test_host_entry_from_the_txu(self):
         files = dict(self.files, **{"host.txu": self.txu()})
@@ -327,7 +325,7 @@ class Send(Base):
     @needs_ssh
     def test_core_entries_are_signed_and_a_host_entry_never(self):
         k = self.key()
-        files = dict(self.files, **{"host.txu": T.pack(full_bit(0x0362C093), None, "0.3.3", "1a2b3c4d5e6f708")})
+        files = dict(self.files, **{"host.txu": make_txu(full_bit(0x0362C093), "0.3.3")})
         c = cfg(host_id="host-mc", host_name="H")
         es = self.gather(c, self.release(files))
         only, out, _ = self.run_it({"REGISTRY_SSH_KEY": open(k).read()}, entries=es, dry=True, c=c)
@@ -560,7 +558,7 @@ class Send(Base):
         self.assertEqual(len([x for x in made[0].calls if x[0] == "POST" and x[1] == "repos/reg/r/pulls"]), 1)
 
     def test_the_host_entry_is_maintained_whatever_the_cores_are(self):
-        files = dict(self.files, **{"host.txu": T.pack(full_bit(0x0362C093), None, "0.3.3", "1a2b3c4d5e6f708")})
+        files = dict(self.files, **{"host.txu": make_txu(full_bit(0x0362C093), "0.3.3")})
         es = self.gather(cfg(host_id="host-mc", host_name="H"), self.release(files))
         self.assertEqual({e["id"]: e["state"] for e in es}, {"alpha": "experimental", "beta": "experimental", "gamma": "experimental", "host-mc": "maintained"})
 
