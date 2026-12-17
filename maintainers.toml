@@ -18,3 +18,8 @@ login = "trx64-mc-publisher[bot]"
 person = "Jondalar"
 cores = ["amiga", "amiga1200", "c128", "c264", "c64scpu", "cpc", "ddt_mandel", "neogeo", "nes", "pet", "snes", "vc20", "zx", "zxnext", "gameboy", "gba", "trx64u", "trx64uk"]
 key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBE+OtQdcb22/Hxr+Cb2BXElkWbjOtnBX8fCIqSfpEKP trx64-mc-publisher"
+
+[[maintainer]]
+login = "OldMan2525"
+cores = ["egal2"]
+key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIov9CATM8BqB4Wlx29/KzaFtn3gqz7W1kUWMNcVeU4l OldMan2525 trx64 registry signing"
