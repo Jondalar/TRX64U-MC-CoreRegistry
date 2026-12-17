@@ -9,7 +9,8 @@ import argparse
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import checkpr  # noqa: E402
 import entry as entrymod  # noqa: E402
 from common import safe  # noqa: E402
@@ -38,4 +39,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.path[:] = [p for p in sys.path if p != HERE]      # as checkpr.py: no later import looks into tools/
     sys.exit(main())

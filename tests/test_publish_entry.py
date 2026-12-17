@@ -9,8 +9,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import publish_entry as P
+import sdktools
 import sigverify
 from common import PARTS
 from tests.fixtures import full_bit, make_cor, make_txu
@@ -638,6 +640,102 @@ class LocalFiles(Base):
         with self.assertRaises(SystemExit) as c:
             P.main(self.env(self.cor_dir({"alpha.cor": make_cor("alpha", "0.1.0")}), PE_HOST_ID="host-x", PE_HOST_NAME="X"))
         self.assertIn("host entry needs its release", str(c.exception))
+
+
+class Stages(Base):
+    """T321 S1: the two jobs of publish-entry.yml. check runs the SDK's code and writes entries.json, holding no secret; send runs none of the SDK's
+    code, compares every entry with the file it names and this call's inputs, then sends."""
+
+    def env(self, stage, **kw):
+        e = {"PE_STAGE": stage, "PE_RELEASE": TAG, "PE_RELEASE_REPOSITORY": BUILDS, "PE_PROJECT": "alice/proj", "PE_MAINTAINER": "me", "REGISTRY": "reg/r",
+             "PE_MAINTAINED": "beta", "PE_DRY_RUN": "true", "OUT_DIR": os.path.join(self.tmp, "out-" + stage), "GITHUB_OUTPUT": os.path.join(self.tmp, "gho-" + stage)}
+        e.update(kw)
+        return e
+
+    def api(self, fake):
+        real = P.Api
+        P.Api = lambda *a: fake
+        self.addCleanup(setattr, P, "Api", real)
+
+    def check(self, **kw):
+        self.assertEqual(P.main(self.env("check", **kw)), 0)
+        with open(os.path.join(self.tmp, "gho-check")) as f:
+            d = dict(line.rstrip("\n").split("=", 1) for line in f)["entries-dir"]
+        return os.path.join(d, "entries.json")
+
+    def send(self, entries, **kw):
+        with mock.patch.dict(sdktools._loaded), mock.patch.object(sdktools, "_spawn", side_effect=AssertionError("the job send ran SDK code")):
+            return P.main(self.env("send", PE_ENTRIES=entries, **kw))
+
+    def edit(self, path, fn):
+        with open(path) as f:
+            d = json.load(f)
+        fn(d)
+        out = path + ".%d" % len(os.listdir(os.path.dirname(path)))
+        with open(out, "w") as f:
+            json.dump(d, f)
+        return out
+
+    def test_check_writes_the_checked_entries_and_holds_no_secret(self):
+        self.api(self.release())
+        path = self.check()
+        with open(path) as f:
+            d = json.load(f)
+        self.assertEqual((d["format"], d["release_repository"], d["tags"]), (1, BUILDS, [TAG]))
+        self.assertEqual(sorted((e["id"], e["state"], e["part"]) for e in d["entries"]), [("alpha", "experimental", "t50"), ("beta", "maintained", "t50"), ("gamma", "experimental", "t100")])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out-check", "cores")))       # no entry file, no signature in the job check
+        for k in P.SECRETS:
+            with self.assertRaises(SystemExit) as c:
+                P.main(self.env("check", **{k: "x"}))
+            self.assertIn("holds no secret", str(c.exception))
+        print("PASS T321 S1: publish-entry's job check writes entries.json (the checked entries) and refuses to run with a REGISTRY_* secret")
+
+    def test_send_compares_every_entry_with_its_file_and_runs_no_sdk_code(self):
+        self.api(self.release())
+        path = self.check()
+        self.assertEqual(self.send(path), 0)
+        with open(os.path.join(self.tmp, "out-send", "cores", "beta.toml")) as f:
+            text = f.read()
+        self.assertIn('state = "maintained"', text)
+        self.assertIn("sha256 = \"%s\"" % sha(self.files["beta.cor"]), text)
+        bad = {"size": lambda d: d["entries"][0].update(size=d["entries"][0]["size"] + 1),
+               "sha256": lambda d: d["entries"][0].update(sha256="0" * 64),
+               "url": lambda d: d["entries"][0].update(url=d["entries"][0]["url"].replace(BUILDS, "evil/builds")),
+               "maintainer": lambda d: d["entries"][0].update(maintainer="mallory"),
+               "state": lambda d: d["entries"][0].update(state="maintained" if d["entries"][0]["state"] == "experimental" else "experimental")}
+        for k, fn in bad.items():
+            with self.assertRaises(SystemExit, msg=k) as c:
+                self.send(self.edit(path, fn))
+            self.assertIn("differs from the file and this call's inputs in %s" % k, str(c.exception))
+        refused = {"which this call's files do not hold": lambda d: d["entries"][0].update(file="delta.cor"),
+                   "this call is of": lambda d: d.update(tags=["v9"]),
+                   "not of the shape": lambda d: d["entries"][0].update(size="1"),
+                   "a checked entry of the kind": lambda d: d["entries"][0].update(kind="host")}
+        for why, fn in refused.items():
+            with self.assertRaises(SystemExit, msg=why) as c:
+                self.send(self.edit(path, fn))
+            self.assertIn(why, str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            self.send(path, PE_SKIP="beta")
+        self.assertIn("a checked entry of the kind core", str(c.exception))
+        print("PASS T321 S1: the job send runs no SDK code, compares url, size, sha256, maintainer and state of every entry with the release's file and the call's "
+              "inputs, and refuses a changed entry, a file the release lacks, another tag, a wrong shape, a skipped id")
+
+    def test_send_with_a_builds_cor_files(self):
+        d = os.path.join(self.tmp, "cor-in")
+        os.makedirs(os.path.join(d, "deliver-a"))
+        with open(os.path.join(d, "deliver-a", "alpha.cor"), "wb") as f:
+            f.write(self.files["alpha.cor"])
+        self.api(None)
+        path = self.check(PE_COR_DIR=d, PE_RELEASE="")
+        self.assertEqual(self.send(path, PE_COR_DIR=d, PE_RELEASE=""), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "out-send", "cores", "alpha.toml")))
+        with open(os.path.join(d, "deliver-a", "alpha.cor"), "ab") as f:
+            f.write(b"x")
+        with self.assertRaises(SystemExit) as c:
+            self.send(path, PE_COR_DIR=d, PE_RELEASE="")
+        self.assertIn("in sha256, size", str(c.exception))
+        print("PASS T321 S1, S3: with cor-artifact the job send compares the entries with the build's .cor files")
 
 
 class NoSecretInArgv(unittest.TestCase):

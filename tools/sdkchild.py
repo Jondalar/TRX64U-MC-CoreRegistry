@@ -3,11 +3,15 @@
 (`python3 -I -B tools/sdkchild.py`) with an environment that holds none of the caller's secrets; no registry process imports a module of the SDK.
 
 Before any SDK module is imported, this process limits itself (registry code, run first):
-  RLIMIT_NPROC 0       no fork, no thread, no program started: nothing of it runs on once it has given its result
-  RLIMIT_FSIZE 0       no byte written to a regular file (SIGXFSZ ignored: a write fails with EFBIG); the result goes out through the stdout pipe
+  RLIMIT_NPROC 0       no fork, no clone: it starts no other process and no thread, so nothing of it runs on beside it. It can still
+                       execve (replace itself by another program, which keeps these limits); the parent waits for it and kills it
+                       after CHILD_TIMEOUT. Root is not bound by it: tools/sdktools.py starts no child as root on Linux
+  RLIMIT_FSIZE 0       no byte written into a regular file (SIGXFSZ ignored: a write fails with EFBIG); the result goes out through the stdout pipe
   PR_SET_NO_NEW_PRIVS  (Linux) a setuid program such as sudo gives no privilege
-A step that fails stops the child with sdk_error, before any SDK code runs. The child can still create empty files, links and new names;
-the callers keep every secret out of reach of those (README, "The SDK's tools").
+A step that fails stops the child with sdk_error, before any SDK code runs. The child can still truncate a file, create empty files,
+links and new names, and rename a file over another. The callers give it no runner that holds a secret (publish-entry's job check,
+check.yml's job check and publish.yml's job test hold none), and they stop when the runner's GITHUB_ENV, GITHUB_PATH, GITHUB_OUTPUT or
+GITHUB_STEP_SUMMARY changed (tools/sdktools.py runner_files_unchanged). README, "The SDK's tools".
 
 stdin: one JSON line {"op", "root" (the unpacked SDK, its tools/ first on sys.path), "args"}, then the bytes of the file. stdout: one JSON object,
 {"result": ...}, {"error": [type, text]} (an exception in the SDK's code) or {"sdk_error": text}. Whatever the SDK prints goes to stderr.
@@ -19,6 +23,24 @@ stdin: one JSON line {"op", "root" (the unpacked SDK, its tools/ first on sys.pa
               {"version", "idcode"}, {"no_host": true} or {"refused"}
   pack_large, txu_pack   the SDK's writers, for the tests' inputs (tests/fixtures.py): {"blob": base64}
 """
+
+# The contract with MultiCore (T321 M3): what this file and the vendored txu_pack read of the SDK's tools/cor_pack.py and tools/descrec.py.
+# MultiCore's tools/test_registry_contract.py (lint group sdk) runs exactly this surface on its own cor_pack.py and descrec.py, so a change
+# that breaks it is red in MultiCore before an SDK release carries it. Change both sides together.
+#   cor_pack.descrec, cor_pack.libtab   the modules cor_pack imports; their __file__ lies in the SDK's tools/ (op facts)
+#   descrec.HOST_TOML_A                 the path of the host.toml descrec reads: the SDK's gateware/host.toml (op facts)
+#   cor_pack.BIT_MAGIC                  bytes, the start of a .bit header (op facts; the tests build their bitstreams with it)
+#   cor_pack.IDCODE_XC7A50T             int; parse (parse_large) and pack_large read this module global at call time, the child sets it
+#                                       to the part's IDCODE first (op cor_check, op pack_large)
+#   cor_pack.IDCODE_MASK                int (the vendored txu_pack)
+#   cor_pack.parse(blob)                a 2-tuple, (manifest dict, records); a large core's manifest has kind == KIND_LARGE and the str
+#                                       fields id, name, version, idcode (8 lower-case hex digits), fpga ("xc7a50t" or "xc7a100t"); JSON-
+#                                       serialisable. A file it refuses raises CorError (op cor_check)
+#   cor_pack.KIND_LARGE, cor_pack.CorError   the large core's kind, the refusal (an Exception)
+#   cor_pack.scan_config(data)          (idcode or None, axss or None) of a configuration data (op txu_read, the vendored txu_pack)
+#   cor_pack.pack_large(cid, name, version, bit, app, fpga=, desc=, pre=, post=)   the bytes of a large .cor (op pack_large, tests only)
+# The container, which tools/corhooks.py reads itself: b"TRXCOR01", u32 length, records (u32 type, u32 length, bytes) in rising type
+# order; record 1 the manifest (JSON) first, 9 the pre hook and 10 the post hook, announced as pre_size, pre_sha256, post_size, post_sha256.
 import base64
 import importlib.util
 import json

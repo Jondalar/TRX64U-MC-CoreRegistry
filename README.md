@@ -78,6 +78,12 @@ of the newest SDK release on it (id, version and part against the manifest; see 
 in `free-sources.toml`), and the team reviews and merges. An entry of the kind `host`, `maintainers.toml` and `free-sources.toml` need Alex's approval (code owner).
 To take over an orphaned core, open a pull request that changes `maintainer` (and `state`); the team merges it.
 
+Write the entry from the file, not by hand: `python3 -I tools/corcheck.py <file>.cor` (in a checkout of this repository) runs the check the pull request
+runs and, for a file that passes, prints the entry's lines: `id`, `name`, the part's table with `version`, `size`, `sha256` and `idcode`. Copy them;
+add `state`, `maintainer`, `repository` and the URL's owner, repository and tag. publish-entry writes the same `name` from the manifest, so a way-1 entry
+that names the core otherwise changes at its first publish-entry run. The SDK's own `tools/cor_pack.py check <file>.cor` prints the whole manifest
+(a 50T file only: it compares the bitstream with the XC7A50T); the SDK tarball comes with `python3 -I tools/sdktools.py --fetch <folder>`.
+
 **Way 2, signed entry.** Alex adds your public SSH key and your core ids to `maintainers.toml` once. Your release workflow writes the entry, signs it
 with `ssh-keygen -Y sign -f <key> -n trx64u-mc-registry cores/<id>.toml` (that writes `cores/<id>.toml.sig`) and opens the pull request from your account.
 When the checks are green, the signature verifies, only your cores change and none is of the kind `host`, the workflow merges it by itself.
@@ -85,6 +91,14 @@ When the checks are green, the signature verifies, only your cores change and no
 
 The pull request may come from a GitHub App instead of your account: `maintainers.toml` then lists the App's bot login (`<slug>[bot]`, slug in lower case, digits and single hyphens)
 as `login`, with `person` = your GitHub login. The entry's `maintainer` stays that person; the signature is checked against the key in the table.
+
+Register by hand (what core-example's `tools/register.py` does for you):
+
+1. A signing key without a passphrase (the workflow signs unattended): `ssh-keygen -t ed25519 -N "" -C "<login> trx64 registry signing" -f registry_key`.
+2. A classic token of your account with the scope `public_repo` (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)).
+3. Both as secrets of the repository that calls publish-entry: `gh secret set REGISTRY_SSH_KEY < registry_key` and `gh secret set REGISTRY_TOKEN` (it asks for the token).
+4. A pull request to this repository that adds your table to `maintainers.toml`: `login` = your GitHub login, `cores` = your core ids, `key` = the one line of
+   `registry_key.pub`. Alex merges it (code owner). From then on your signed entries merge by themselves.
 
 ### Publish from your release workflow
 
@@ -96,6 +110,14 @@ request check) before a pull request is opened, so a pull request the checks wou
 gets no entry. A `.cor` version that is not SemVer is an error: every `.cor` carries a SemVer version, `x.y.z` on a release tag, else `x.y.z-dev+<sha8>`. A release that gives no entry is red.
 Core entries are signed with `REGISTRY_SSH_KEY`, a host entry never. Core entries go in pull requests of at most 10, each host entry in its own (branch `entry-<release>-<bundle>`;
 an open pull request is reused; a re-run after the merge opens nothing).
+
+The entry's version is the `.cor` manifest's (core.toml's `version` in a core-example fork), never the tag's: give the core a new SemVer version for every
+release. A tag such as `v0.3.3.1` is fine as a tag, but it never becomes a version.
+
+The workflow is two jobs. `check` reads the release and runs every check above, the SDK's code included, on a runner that holds no secret (only its own
+read-only `GITHUB_TOKEN`), and uploads the checked entries as an artifact. `send` gets your secrets on a fresh runner that runs none of the SDK's code: it
+downloads the release's files again, compares every entry with the file it names (URL, size, SHA-256) and with the call's inputs, then signs and opens the
+pull requests. The inputs and secrets of a call are the same as before the split.
 
 Register as a maintainer first: the example core's register script (`trx64-mc/core-example`) makes the signing key and the token and puts you into `maintainers.toml` by a
 pull request, so the signed pull requests merge by themselves. Without a key the pull requests are unsigned and the team merges them.
@@ -123,7 +145,9 @@ else the files are the artifact `registry-entries`, a `::warning::` and the job 
 Pin the call to a commit: `uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>`. The workflow checks out its own code at that same commit
 (`job.workflow_repository`, `job.workflow_sha`), so the pin fixes the workflow and the registry's rules. It does not fix the SDK's tools the `.cor` check runs:
 those come from the newest SDK release at each run (below). A commit from before that change keeps its own frozen copy. The registry published to is the repository that holds the called workflow: a copy under another owner publishes to itself.
-The runner needs only `python3`, `openssl` and `ssh-keygen` (`ubuntu-latest`, no container).
+The runner needs only `python3` (3.11 or later), `openssl` and `ssh-keygen` (`ubuntu-latest`, no container: a container job runs as root, and the check runs no SDK code as root).
+The action pins are full commits of `actions/checkout` v7.0.1, `actions/download-artifact` v8.0.2 and `actions/upload-artifact` v7.0.2, which run on Node 24.
+A caller whose selected-actions policy lists commits must allow these three and the publish-entry commit it pins.
 
 Check the `.cor` files of every build before a tag, in the same pipeline (the job that built them uploaded them as artifacts `deliver-<id>`):
 
@@ -191,13 +215,54 @@ An outside maintainer with a personal token (the example core's register script 
       REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
 ```
 
+A core that is not a core-example fork, released by hand, needs nothing but this file (for example `.github/workflows/registry.yml`): it runs when a full
+release is published, and by hand for a tag. A release that a workflow publishes with `GITHUB_TOKEN` starts no other workflow; call publish-entry from that
+workflow instead, as above.
+
+```yaml
+name: registry
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the published release"
+        required: true
+permissions: {}
+jobs:
+  registry:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    permissions:
+      contents: read
+    uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>
+    with:
+      release: ${{ inputs.tag || github.event.release.tag_name }}
+      maintainer: <your GitHub login>          # needed when an organization owns the repository
+    secrets:
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+      REGISTRY_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+```
+
 ## Run the checks and tests locally
+
+The tools need Python 3.11 or later (`tomllib`); on Python 3.10 they stop with `No module named 'tomllib'`.
 
 ```
 python3 -I tools/sdktools.py --fetch .sdk      # once: the newest SDK release's tarball and SHA256SUMS for the tests (they need no network then)
 python3 -I -m unittest
-python3 -I tools/checkpr.py --head <checkout of the pull request> --base . --files changed.json
+python3 -I tools/checkall.py                   # every entry of cores/ through the pull request check (downloads every file and the newest SDK)
+python3 -I tools/corcheck.py <file>.cor        # the pull request's .cor check on one file, and its entry's lines
 python3 -I tools/buildindex.py --cores cores --out out
+```
+
+The pull request check of your branch, as the workflow runs it: the tools and `free-sources.toml` from the default branch, your files as data.
+`changed.json` lists the changed files as `gh api repos/<owner>/<repo>/pulls/<n>/files` gives them.
+
+```
+git worktree add --detach ../registry-base origin/main
+echo '[{"filename": "cores/mycore.toml", "status": "added"}]' > changed.json
+python3 -I ../registry-base/tools/checkpr.py --head . --base ../registry-base --files changed.json
 ```
 
 A copy of this repository under another owner builds its own index from its own entries: no script holds the repository's name; it comes from
@@ -206,22 +271,34 @@ A copy of this repository under another owner builds its own index from its own 
 ### The SDK's tools
 
 The `.cor` check runs MultiCore's `cor_pack.py`, `descrec.py` and `libtab.py` and reads its `gateware/host.toml`, all from the newest SDK release
-(`tools/sdktools.py`): the highest `sdk-X.Y.Z` of the builds repository `sdk.toml` names (`Jondalar/trx64mc-builds`) that is no draft and lists `trx64-sdk-X.Y.Z.tar.gz` and `SHA256SUMS` (MultiCore's
-own rule for its builds). The tarball must match its `SHA256SUMS` line and GitHub's digest; it is unpacked into a temporary folder for the run. This repository
-holds no copy of them, so a new SDK release reaches every check and every caller's pinned publish-entry commit from this change on without a commit here.
+(`tools/sdktools.py`). The newest release: of the tags of the builds repository `sdk.toml` names (`Jondalar/trx64mc-builds`) that are exactly `sdk-X.Y.Z`
+(no leading zero; `GET repos/<owner>/<repo>/git/matching-refs/tags/sdk-` lists every tag, where the releases list gives pages of 100 in no useful order),
+the highest whose release is no draft, no pre-release and lists `trx64-sdk-X.Y.Z.tar.gz` and `SHA256SUMS` (MultiCore's own rule for its builds,
+its `tools/sdk_pin.py`). The tarball must match its `SHA256SUMS` line and GitHub's digest; only `VERSION` and the files directly in `tools/` and `gateware/`
+are unpacked (regular files only, at most 64 MiB; a link refuses the tarball), into a temporary folder for the run. This repository holds no copy of them,
+so a new SDK release reaches every check and every caller's pinned publish-entry commit without a commit here.
 `REGISTRY_SDK_TARBALL` points the check at a local tarball (or a folder holding one) with its `SHA256SUMS` beside it: the tests use `.sdk/`.
-`txu_pack.py` and `trx_pkg.py`, which the SDK does not carry, stay vendored (`tools/vendor/SOURCE`).
+`txu_pack.py` and `trx_pkg.py`, which the SDK does not carry, stay vendored (`tools/vendor/SOURCE`). What the registry reads of `cor_pack.py` and
+`descrec.py` is listed at the top of `tools/sdkchild.py`; MultiCore's `tools/test_registry_contract.py` runs that list on every change of theirs.
 
-No registry process imports the SDK's code. Every call into it (the `.cor` check, the reading of a `.txu`, and the tests' writers) runs
+The trust root is the same one every fork build already trusts: whoever can publish an `sdk-*` release to `Jondalar/trx64mc-builds`. Fork builds fetch
+that tarball and run its tools in jobs that hold their own tokens. There is no sandbox beyond what follows (no Landlock).
+
+The SDK's code runs only on runners that hold no secret and at most their own read-only `GITHUB_TOKEN`: publish-entry's job `check`, `check.yml`'s job
+`check` and `publish.yml`'s job `test`. The jobs that hold a secret or a write token (publish-entry's `send`, `check.yml`'s `merge`, `publish.yml`'s
+`publish`) run on fresh runners and run none of it; `send` compares the checked entries with the release's files itself before it signs.
+
+Within those jobs no registry process imports the SDK's code. Every call into it (the `.cor` check, the reading of a `.txu`, and the tests' writers) runs
 `tools/sdkchild.py` in a child process: the file goes in on stdin, the result comes back as JSON on stdout, and the findings and exit codes are
 the ones the check always gave. The child's environment is the caller's without `REGISTRY_SSH_KEY`, `REGISTRY_TOKEN`, `REGISTRY_APP_KEY`,
 `GITHUB_TOKEN`, `GH_TOKEN`, `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `SSH_AUTH_SOCK` and every
-variable whose name holds `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`. Before it imports the SDK the child
-limits itself: it can start no process (`RLIMIT_NPROC` 0, so nothing of it outlives its result), write no byte into a file (`RLIMIT_FSIZE` 0)
-and, on Linux, gain no privilege through `sudo` (`PR_SET_NO_NEW_PRIVS`). On Linux the calling process is non-dumpable before its first child,
-so the child cannot read its `/proc/<pid>/environ`; the workflows `exec` python, so no shell with the secrets stays behind.
-No secret is in a file while a child runs: publish-entry writes `REGISTRY_SSH_KEY` and `REGISTRY_APP_KEY` to their 0600 files only when it
-signs and opens the pull requests, after every check; no checkout keeps a credential (`persist-credentials: false`).
-The child can still create empty files, links and names (a link in a folder of `PATH`, a file renamed over the runner's `GITHUB_ENV`), so
-nothing that holds a secret runs after it on the same runner without a guard: publish-entry looks up ssh-keygen and openssl before the first
-child and drops `tools/` from its module path; the tests of `publish.yml` run in a job of their own, without a write token or a secret.
+variable whose name holds `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH`. Before it imports the SDK the child limits itself:
+`RLIMIT_NPROC` 0, so it can start no other process or thread (it can still replace itself by another program with `execve`, which keeps these limits,
+and the caller kills it after 300 seconds); `RLIMIT_FSIZE` 0, so it cannot write a byte into a file (it can still truncate a file, create empty files and
+links, and rename a file over another); on Linux `PR_SET_NO_NEW_PRIVS`, so `sudo` gives it nothing. On Linux the caller starts no child as root, where
+`RLIMIT_NPROC` binds nothing, and turns non-dumpable before its first child, so the child cannot read its `/proc/<pid>/environ`; the workflows `exec`
+python, so no shell stays behind. Before its first child the caller records device, inode, size and mtime of `GITHUB_ENV`, `GITHUB_PATH`,
+`GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`, and stops the run when any of them changed after a child ran. The child's output is relayed with the prefix
+`sdk| ` between `::stop-commands::<token>` and `::<token>::`, so no line of it is a workflow command, and `##[` is escaped in every text of the SDK's.
+publish-entry, `checkpr.py` and `checkall.py` drop `tools/` from their module path once their modules are loaded; publish-entry looks up `ssh-keygen`
+and `openssl` before the first child.

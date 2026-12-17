@@ -16,13 +16,22 @@ every setting comes from the environment (the workflow passes the caller's input
   REGISTRY_TOKEN         classic token with public_repo: branch in the maintainer's fork; its login must be PE_MAINTAINER
   REGISTRY_SSH_KEY       private key; core entries are signed (ssh-keygen -Y sign -n trx64u-mc-registry), a host entry never
   GH_TOKEN               optional, reads of the releases API only
-  OUT_DIR                where the files go when no pull request is opened (default ./registry-out)
+  OUT_DIR                where the files go when no pull request is opened (default ./registry-out); with PE_STAGE=check: where entries.json goes
+                         (a new folder below it, default ./registry-checked)
+  PE_STAGE               "check", "send" or empty (T321 S1): the two jobs of publish-entry.yml, or both in one process (the tests, a local run)
+  PE_ENTRIES             with PE_STAGE=send: the entries.json the job check wrote
   REGISTRY_API, RELEASES_API   API bases (tests)
 
 The .cor check takes cor_pack.py, descrec.py, libtab.py and gateware/host.toml from the newest SDK release (tools/sdktools.py, T321 S1), so a caller's pinned
-commit of this workflow no longer freezes them; txu_pack.py and trx_pkg.py (the SDK does not carry them) are in tools/vendor. This process holds the
-secrets and imports none of them: the .cor check and the .txu reading run in a child process whose environment holds no secret (tools/sdkchild.py),
-before any key is written to a file (step 3 signs, after step 2). ssh-keygen and openssl are found on PATH before the first child runs.
+commit of this workflow no longer freezes them; txu_pack.py and trx_pkg.py (the SDK does not carry them) are in tools/vendor. The workflow runs this file
+twice, on two runners (T321 S1, the coordinator's decision of 2026-12-17):
+  PE_STAGE=check   steps 1 and 2, on a runner that holds no secret (the job's read-only GITHUB_TOKEN only; a REGISTRY_* secret set here stops the run).
+                   The SDK's code runs in a child process (tools/sdkchild.py); the entries go to entries.json, the workflow uploads it as an artifact.
+  PE_STAGE=send    steps 3 and 4 with the secrets, on a fresh runner that runs none of the SDK's code (sdktools.forbid): it downloads the release's
+                   files again (step 1's checks, registry code), compares every entry of entries.json with the file it names and with this call's
+                   inputs (url, size, sha256, tag, file, maintainer, repository, state), runs the entry rules again, then signs and opens the pull requests.
+With PE_COR_DIR the job send compares the entries with the .cor files of that folder instead of a release's. ssh-keygen and openssl are looked up on
+PATH before any child runs.
 
 1. Every release must be a published full release (not a draft, not a pre-release) and hold SHA256SUMS. Each .cor (and each .txu when PE_HOST_ID is set) is downloaded and compared with GitHub's
    digest and with its line of SHA256SUMS; every other asset is ignored. Nothing is added to a release or changed in it.
@@ -656,11 +665,126 @@ def cfg_from_env(env):
                env.get("PE_MAINTAINED", ""), env.get("PE_HOST_ID", ""), env.get("PE_HOST_NAME", ""), need(env, "REGISTRY"))
 
 
+STAGES = ("", "check", "send")
+ENTRIES_FORMAT = 1
+ENTRY_KEYS = {"id": str, "name": str, "kind": str, "state": str, "maintainer": str, "repository": str, "part": str, "version": str, "tag": str, "file": str,
+              "url": str, "size": int, "sha256": str, "idcode": str}       # what entry_of gives
+SECRETS = ("REGISTRY_SSH_KEY", "REGISTRY_TOKEN", "REGISTRY_APP_KEY")
+
+
+def write_entries(d, cfg, entries):
+    """Job check: entries.json in a new folder below d, made after the SDK's children ended, the file created (O_EXCL), never opened through a
+    name a child could have placed. Returns the folder."""
+    os.makedirs(d, exist_ok=True)
+    sub = tempfile.mkdtemp(prefix="checked-", dir=d)
+    fd = os.open(os.path.join(sub, "entries.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"format": ENTRIES_FORMAT, "release_repository": cfg.release_repository, "tags": cfg.tags, "entries": entries}, f, indent=1, sort_keys=True)
+        f.write("\n")
+    return sub
+
+
+def read_entries(path, cfg):
+    """Job send: the entries of the job check's entries.json, each of the shape entry_of gives, for this call's release repository and tags."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        die("the checked entries %s: %s" % (path, e))
+    if not isinstance(d, dict) or d.get("format") != ENTRIES_FORMAT:
+        die("%s is not an entries.json of format %d" % (path, ENTRIES_FORMAT))
+    if d.get("release_repository") != cfg.release_repository or d.get("tags") != cfg.tags:
+        die("the checked entries are of %s %s, this call is of %s %s" % (safe(d.get("release_repository")), safe(d.get("tags")), cfg.release_repository, " ".join(cfg.tags)))
+    es = d.get("entries")
+    if not isinstance(es, list) or not es:
+        die("%s holds no entry" % path)
+    for e in es:
+        if not isinstance(e, dict) or set(e) != set(ENTRY_KEYS) or any(type(e[k]) is not t for k, t in ENTRY_KEYS.items()):
+            die("an entry of %s is not of the shape the job check writes: %s" % (path, safe(str(e)[:160])))
+    return es
+
+
+def release_files(cfg, api, work):
+    """{(tag, name): path} of every .cor (and .txu) of the releases, downloaded and checked as step 1 does (registry code, no SDK)."""
+    out = {}
+    for i, tag in enumerate(cfg.tags):
+        d = os.path.join(work, "release-%d" % i)
+        os.makedirs(d)
+        for n in fetch(tag, d, api, with_host=bool(cfg.host_id)):
+            out[(tag, n)] = os.path.join(d, n)
+    return out
+
+
+def local_files(cfg, d):
+    """{(tag, name): path} of the .cor files below d (PE_COR_DIR); a name twice is refused (the entries' url names the file by its name)."""
+    out = {}
+    for p in local_cors(d):
+        k = (cfg.tags[0], os.path.basename(p))
+        if k in out:
+            die("%s and %s have one name" % (out[k], p))
+        out[k] = p
+    return out
+
+
+def verify(cfg, entries, files):
+    """Job send: every checked entry against the file it names and this call's inputs, with no SDK code: entry_of gives url, size and sha256 again
+    from the file, and tag, file, maintainer, repository, state (maintained, skip) and the host's id and name from the inputs; then the entry rules."""
+    for e in entries:
+        p = files.get((e["tag"], e["file"]))
+        if p is None:
+            die("%s: the checked entry names %s of %s, which this call's files do not hold" % (safe(e["id"]), safe(e["file"]), safe(e["tag"])))
+        if e["kind"] == "core" and e["id"] not in cfg.skip:
+            want = entry_of(cfg, e["tag"], p, "core", e["id"], e["name"], "maintained" if e["id"] in cfg.maintained else "experimental", e["version"], e["part"], e["idcode"])
+        elif e["kind"] == "host" and cfg.host_id:
+            want = entry_of(cfg, e["tag"], p, "host", cfg.host_id, cfg.host_name, "maintained", e["version"], e["part"], e["idcode"])
+        else:
+            die("%s: a checked entry of the kind %s that this call does not make" % (safe(e["file"]), safe(e["kind"])))
+        diff = sorted(k for k in want if want[k] != e[k])
+        if diff:
+            die("%s: the checked entry differs from the file and this call's inputs in %s" % (safe(e["file"]), ", ".join(diff)))
+    return checked(entries)
+
+
+def send(cfg, entries, env, dry, td):
+    """Steps 3 and 4; returns (files only, the folder of the files)."""
+    keep = bool(dry) or not ((env.get("REGISTRY_APP_ID") and env.get("REGISTRY_APP_KEY")) or env.get("REGISTRY_TOKEN"))
+    out = (env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-out")) if keep else os.path.join(td, "out")
+    return run(cfg, entries, out, env, dry=dry), out
+
+
+def output(env, text):
+    gho = env.get("GITHUB_OUTPUT")
+    if gho:
+        with open(gho, "a") as f:
+            f.write(text)
+
+
 def main(env=None):
     env = os.environ if env is None else env
+    stage = env.get("PE_STAGE", "")
+    if stage not in STAGES:
+        die("PE_STAGE %r is none of check, send or empty" % stage)
     cfg = cfg_from_env(env)
     cor_dir = env.get("PE_COR_DIR", "")
     dry = env.get("PE_DRY_RUN", "") == "true" or bool(cor_dir)
+    api = None if cor_dir else Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
+    if stage == "send":
+        sdktools.forbid("publish-entry's job send runs none of the SDK's code")
+        entries = read_entries(need(env, "PE_ENTRIES"), cfg)
+        programs()
+        with tempfile.TemporaryDirectory() as td:
+            files = local_files(cfg, cor_dir) if cor_dir else release_files(cfg, api, os.path.join(td, "rel"))
+            entries = verify(cfg, entries, files)
+            print("publish_entry: %d checked entries match their files and this call's inputs" % len(entries))
+            files_only, out = send(cfg, entries, env, dry, td)
+        output(env, "files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
+        if files_only and not dry and env.get("GITHUB_ACTIONS"):
+            print("::warning::registry: no REGISTRY_APP_KEY or REGISTRY_TOKEN, no pull request opened for %s; the files are in the artifact registry-entries" % safe(" ".join(cfg.tags)))
+        return 0
+    if stage == "check":
+        held = [k for k in SECRETS if env.get(k)]
+        if held:
+            die("the job check holds no secret, yet %s is set" % ", ".join(held))
     try:
         hosts, errs = hookscheck.free_hosts(open(os.path.join(ROOT, "free-sources.toml"), encoding="utf-8").read())
     except OSError as e:
@@ -668,19 +792,19 @@ def main(env=None):
     if errs:
         die("; ".join(errs))
     programs()
-    api = None if cor_dir else Api(env.get("RELEASES_API", "https://api.github.com"), cfg.release_repository, env.get("GH_TOKEN", ""))
     with tempfile.TemporaryDirectory() as td:
         try:
             entries = gather_local(cfg, cor_dir, hosts) if cor_dir else gather(cfg, api, os.path.join(td, "rel"), hosts)
+            sdktools.runner_files_unchanged()       # before this process writes a runner file itself
         except sdktools.SdkError as e:
             die(str(e))
-        keep = bool(dry) or not ((env.get("REGISTRY_APP_ID") and env.get("REGISTRY_APP_KEY")) or env.get("REGISTRY_TOKEN"))
-        out = (env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-out")) if keep else os.path.join(td, "out")
-        files_only = run(cfg, entries, out, env, dry=dry)
-    gho = env.get("GITHUB_OUTPUT")
-    if gho:
-        with open(gho, "a") as f:
-            f.write("files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
+        if stage == "check":
+            d = write_entries(env.get("OUT_DIR") or os.path.join(os.getcwd(), "registry-checked"), cfg, entries)
+            print("publish_entry: %d entries pass the registry's checks: %s; written to %s" % (len(entries), " ".join("%s %s %s" % (e["id"], e["version"], e["part"]) for e in entries), d))
+            output(env, "entries-dir=%s\n" % d)
+            return 0
+        files_only, out = send(cfg, entries, env, dry, td)
+    output(env, "files-only=%s\nout-dir=%s\n" % ("true" if files_only else "false", out))
     if files_only and not dry and env.get("GITHUB_ACTIONS"):
         print("::warning::registry: no REGISTRY_APP_KEY or REGISTRY_TOKEN, no pull request opened for %s; the files are in the artifact registry-entries" % safe(" ".join(cfg.tags)))
     return 0
