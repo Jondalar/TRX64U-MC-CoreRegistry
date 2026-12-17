@@ -1,0 +1,13 @@
+id = "defender"
+name = "Defender"
+kind = "core"
+state = "experimental"
+maintainer = "OldMan2525"
+repository = "OldMan2525/defender-trx64u"
+
+[t50]
+version = "0.3.3"
+url = "https://github.com/OldMan2525/defender-trx64u/releases/download/v0.3.3/defender.cor"
+size = 3120481
+sha256 = "b89b3af0a0eaa2eef355eecab2e9aebf2a455acb0e3087f4654475404724c5ef"
+idcode = "0362c093"
