@@ -64,6 +64,7 @@ id = "example"
 name = "Example"
 kind = "core"                  # "host" only for host updates (id starts host-, Alex's)
 state = "experimental"         # maintained | experimental | orphaned
+listed = "test"                # hidden | test | stable; optional, a missing line means stable (the board lists stable entries; test ones on request; hidden never)
 maintainer = "github-login"    # one person
 repository = "owner/repo"      # the project page: the README links it; the file need not lie there
 
@@ -142,6 +143,7 @@ Inputs (strings, except `dry-run`):
 | `maintainer` | the caller's repository owner | the person the entries name; for a repository owned by an organization pass `maintainer: <person>`, else the owner is no person in `maintainers.toml` and every pull request waits for the team |
 | `skip` | none | core ids to leave out, separated by spaces |
 | `maintained` | none | ids whose state is `maintained`; every other id is `experimental` |
+| `listed` | none | pairs `<id>=<hidden\|test\|stable>` separated by spaces, e.g. `listed: example=hidden mycore=test`; an id not named is `stable`, and a stable entry has no `listed` line |
 | `host-id`, `host-name` | none | set: a `.txu` of the release gives one host entry with that id (it starts `host-`) and name; a host version that is not SemVer gets no host entry |
 | `app-id` | none | the GitHub App's id, from the caller's variable (`vars` cannot be passed as secrets) |
 | `dry-run` | `false` | write the files as the artifact `registry-entries` and open nothing |

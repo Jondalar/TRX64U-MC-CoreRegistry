@@ -23,6 +23,15 @@ class EntryTest(unittest.TestCase):
         self.ok(entry_text(parts={"t50": {}, "t100": {}}))
         self.ok(entry_text(parts={"t100": {}}))
 
+    def test_s1_listed_takes_its_three_values_or_nothing(self):
+        self.ok(entry_text())
+        for v in ("hidden", "test", "stable"):
+            self.assertEqual(self.ok(entry_text(listed=v))["listed"], v)
+        self.ok(entry_text(kind="host", cid="host-x", listed="test"), name="cores/host-x.toml")
+        for v in ("Hidden", "", "listed", "no", 1, True):
+            self.refused(entry_text(listed=v), "cores/demo.toml: field 'listed': '%s' is not one of hidden, test, stable" % v)
+        print("PASS T239.4.6 S1: listed is hidden, test, stable or missing; any other value is refused naming file, field and the three values")
+
     def test_s1_every_missing_field_is_named(self):
         for f in ("id", "name", "kind", "state", "maintainer", "repository"):
             self.refused(entry_text(**{f: None}), "field '%s': missing" % f)

@@ -42,6 +42,18 @@ class CheckPrTest(unittest.TestCase):
         self.assertEqual(self.run_pr(make_cor()), [])
         self.assertEqual(self.run_pr(make_cor(part="t100", version="1.0.0"), part="t100"), [])
 
+    def test_s2_an_unknown_listed_value_is_red_and_named(self):
+        cor = make_cor()
+        t = {"size": len(cor), "sha256": hashlib.sha256(cor).hexdigest()}
+        for v in ("hidden", "test", "stable"):
+            self.put("cores/demo.toml", entry_text(listed=v, parts={"t50": t}))
+            self.assertEqual(checkpr.check(self.head, self.base, [("cores/demo.toml", "added")], fetch=lambda u: cor, release=lambda o, r, tg: FULL), [])
+        self.put("cores/demo.toml", entry_text(listed="beta", parts={"t50": t}))
+        errs = checkpr.check(self.head, self.base, [("cores/demo.toml", "added")], fetch=lambda u: cor, release=lambda o, r, tg: FULL)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("cores/demo.toml: field 'listed'", errs[0])
+        print("PASS T239.4.6 S2: a pull request entry with an unknown listed value fails the check naming file and field")
+
     def test_s3_wrong_sha_and_size_show_both_values(self):
         errs = self.run_pr(make_cor(), {"sha256": "0" * 64, "size": 5})
         self.assertEqual(len(errs), 2)

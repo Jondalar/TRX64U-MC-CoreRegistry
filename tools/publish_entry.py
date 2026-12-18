@@ -7,6 +7,7 @@ every setting comes from the environment (the workflow passes the caller's input
   PE_PROJECT             owner/name, the entries' `repository` (required)
   PE_MAINTAINER          the entries' `maintainer` (required)
   PE_SKIP                core ids to leave out; PE_MAINTAINED: ids whose state is maintained, every other is experimental
+  PE_LISTED              pairs <id>=<hidden|test|stable>, space separated; an id not named is stable (T239.4.6)
   PE_HOST_ID, PE_HOST_NAME   set: a .txu of a release gives one entry of the kind host with that id (it starts host-) and name
   PE_DRY_RUN             "true": write the files, open nothing
   PE_COR_DIR             instead of a release: a folder of .cor files a build made (any depth), before its tag (T321 S3). Step 1 is left out, step 2 runs
@@ -29,7 +30,7 @@ twice, on two runners (T321 S1, the coordinator's decision of 2026-12-17):
                    The SDK's code runs in a child process (tools/sdkchild.py); the entries go to entries.json, the workflow uploads it as an artifact.
   PE_STAGE=send    steps 3 and 4 with the secrets, on a fresh runner that runs none of the SDK's code (sdktools.forbid): it downloads the release's
                    files again (step 1's checks, registry code), compares every entry of entries.json with the file it names and with this call's
-                   inputs (url, size, sha256, tag, file, maintainer, repository, state), runs the entry rules again, then signs and opens the pull requests.
+                   inputs (url, size, sha256, tag, file, maintainer, repository, state, listed), runs the entry rules again, then signs and opens the pull requests.
 With PE_COR_DIR the job send compares the entries with the .cor files of that folder instead of a release's. ssh-keygen and openssl are looked up on
 PATH before any child runs.
 
@@ -68,7 +69,7 @@ import filerule  # noqa: E402
 import hookscheck  # noqa: E402
 import sdktools  # noqa: E402
 import urlrule  # noqa: E402
-from common import MAX_ENTRIES_PER_PR, PARTS, SIG_NAMESPACE, part_of_idcode, safe  # noqa: E402
+from common import LISTED, MAX_ENTRIES_PER_PR, PARTS, SIG_NAMESPACE, part_of_idcode, safe  # noqa: E402
 
 NAMESPACE = SIG_NAMESPACE
 MAX_FILE = 64 * 1024 * 1024
@@ -229,11 +230,19 @@ def fetch(tag, d, api, with_host=False):
 # ---------------------------------------------------------------- the entries
 
 class Cfg:
-    def __init__(self, release, release_repository, project, maintainer, skip="", maintained="", host_id="", host_name="", registry="trx64-mc/registry"):
+    def __init__(self, release, release_repository, project, maintainer, skip="", maintained="", host_id="", host_name="", registry="trx64-mc/registry", listed=""):
         self.tags = release.split()
         self.release_repository, self.project, self.maintainer = release_repository, project, maintainer
         self.skip, self.maintained = set(skip.split()), set(maintained.split())
         self.host_id, self.host_name, self.registry = host_id, host_name, registry
+        self.listed = {}
+        for pair in listed.split():
+            cid, eq, val = pair.partition("=")
+            if not eq or not cid or val not in LISTED:
+                die("listed: %r is not <id>=<%s>" % (safe(pair), "|".join(LISTED)))
+            if cid in self.listed:
+                die("listed: the id %s is named twice" % safe(cid))
+            self.listed[cid] = val
         if not self.tags:
             die("no release tag given")
         if len(set(self.tags)) != len(self.tags):
@@ -246,7 +255,7 @@ class Cfg:
 
 def entry_of(cfg, tag, path, kind, cid, name, state, version, part, idcode):
     n = os.path.basename(path)
-    return {"id": cid, "name": name, "kind": kind, "state": state, "maintainer": cfg.maintainer, "repository": cfg.project, "part": part, "version": version, "tag": tag,
+    return {"id": cid, "name": name, "kind": kind, "state": state, "listed": cfg.listed.get(cid, "stable"), "maintainer": cfg.maintainer, "repository": cfg.project, "part": part, "version": version, "tag": tag,
             "file": n, "url": "https://github.com/%s/releases/download/%s/%s" % (cfg.release_repository, tag, n), "size": os.path.getsize(path), "sha256": sha256(path),
             "idcode": idcode}
 
@@ -323,13 +332,13 @@ def q(s):
 
 def toml(entries, cid):
     es = [e for e in entries if e["id"] == cid]
-    top = ("name", "kind", "state", "maintainer", "repository")
+    top = ("name", "kind", "state", "listed", "maintainer", "repository")
     for e in es[1:]:
         if any(e[k] != es[0][k] for k in top):
             die("the entries of %s differ in %s" % (cid, "/".join(k for k in top if e[k] != es[0][k])))
     if len({e["part"] for e in es}) != len(es):
         die("%s has two entries of one part (%s)" % (cid, ", ".join(e["file"] for e in es)))
-    lines = ["id = %s" % q(cid)] + ["%s = %s" % (k, q(es[0][k])) for k in top]
+    lines = ["id = %s" % q(cid)] + ["%s = %s" % (k, q(es[0][k])) for k in top if k != "listed" or es[0][k] != "stable"]
     for e in sorted(es, key=lambda e: list(PARTS).index(e["part"])):
         lines += ["", "[%s]" % e["part"], "version = %s" % q(e["version"]), "url = %s" % q(e["url"]), "size = %d" % e["size"],
                   "sha256 = %s" % q(e["sha256"]), "idcode = %s" % q(e["idcode"])]
@@ -622,7 +631,14 @@ def gather(cfg, api, work, hosts, say=print):
         entries += derive(cfg, tag, d, names, hosts, say)
     if not entries:
         die("%s: no entry results from these releases (no .cor that qualifies%s)" % (" ".join(cfg.tags), ", no .txu" if cfg.host_id else ""))
+    unused(cfg, entries, say)
     return checked(entries)
+
+
+def unused(cfg, entries, say):
+    """A log line for each id of PE_LISTED that no entry of this call has."""
+    for cid in sorted(set(cfg.listed) - {e["id"] for e in entries}):
+        say("publish_entry: listed names %s, which this call makes no entry for" % safe(cid))
 
 
 def local_cors(d):
@@ -654,6 +670,7 @@ def gather_local(cfg, d, hosts, say=print):
             say("publish_entry: %s: %s %s for %s passes the registry's .cor check" % (os.path.basename(p), e["id"], e["version"], e["part"]))
     if not entries:
         die("%s: no entry results from these files (no .cor that qualifies)" % d)
+    unused(cfg, entries, say)
     return checked(entries)
 
 
@@ -678,12 +695,12 @@ def need(env, k):
 def cfg_from_env(env):
     release = (env.get("PE_RELEASE") or LOCAL_TAG) if env.get("PE_COR_DIR") else need(env, "PE_RELEASE")
     return Cfg(release, need(env, "PE_RELEASE_REPOSITORY"), need(env, "PE_PROJECT"), need(env, "PE_MAINTAINER"), env.get("PE_SKIP", ""),
-               env.get("PE_MAINTAINED", ""), env.get("PE_HOST_ID", ""), env.get("PE_HOST_NAME", ""), need(env, "REGISTRY"))
+               env.get("PE_MAINTAINED", ""), env.get("PE_HOST_ID", ""), env.get("PE_HOST_NAME", ""), need(env, "REGISTRY"), env.get("PE_LISTED", ""))
 
 
 STAGES = ("", "check", "send")
 ENTRIES_FORMAT = 1
-ENTRY_KEYS = {"id": str, "name": str, "kind": str, "state": str, "maintainer": str, "repository": str, "part": str, "version": str, "tag": str, "file": str,
+ENTRY_KEYS = {"id": str, "name": str, "kind": str, "state": str, "listed": str, "maintainer": str, "repository": str, "part": str, "version": str, "tag": str, "file": str,
               "url": str, "size": int, "sha256": str, "idcode": str}       # what entry_of gives
 SECRETS = ("REGISTRY_SSH_KEY", "REGISTRY_TOKEN", "REGISTRY_APP_KEY")
 
@@ -744,7 +761,7 @@ def local_files(cfg, d):
 
 def verify(cfg, entries, files):
     """Job send: every checked entry against the file it names and this call's inputs, with no SDK code: entry_of gives url, size and sha256 again
-    from the file, and tag, file, maintainer, repository, state (maintained, skip) and the host's id and name from the inputs; then the entry rules."""
+    from the file, and tag, file, maintainer, repository, state (maintained, skip), listed and the host's id and name from the inputs; then the entry rules."""
     for e in entries:
         p = files.get((e["tag"], e["file"]))
         if p is None:

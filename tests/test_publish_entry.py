@@ -130,6 +130,41 @@ class Entries(Base):
         self.assertEqual((a["state"], by["beta"]["state"]), ("experimental", "maintained"))
         self.assertIn("[t100]", P.toml(es, "gamma"))
 
+    def test_s5_listed_input_goes_into_the_entry(self):
+        es = self.gather(cfg(listed="alpha=hidden beta=test"), self.release())
+        by = {e["id"]: e for e in es}
+        self.assertEqual({k: v["listed"] for k, v in by.items()}, {"alpha": "hidden", "beta": "test", "gamma": "stable"})
+        self.assertIn('state = "experimental"\nlisted = "hidden"\n', P.toml(es, "alpha"))
+        self.assertIn('listed = "test"', P.toml(es, "beta"))
+        self.assertNotIn("listed", P.toml(es, "gamma"))
+        _, errs = P.entrymod.validate_set({"cores/%s.toml" % i: P.toml(es, i) for i in P.ids_of(es)})
+        self.assertEqual(errs, [])
+        say = []
+        P.unused(cfg(listed="alpha=hidden nope=test"), es, say.append)
+        self.assertEqual(len(say), 1)
+        self.assertIn("nope", say[0])
+        print("PASS T239.4.6 S5: the input <id>=<value> gives the entry its listed field; an id not named is stable; an id without entry gets a log line")
+
+    def test_s6_bad_listed_inputs_stop_before_any_entry(self):
+        for bad in ("alpha=beta", "alpha", "alpha=", "=hidden", "alpha=hidden alpha=test", "alpha=Hidden"):
+            with self.assertRaises(SystemExit, msg=bad) as c:
+                cfg(listed=bad)
+            self.assertIn("listed:", str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            P.main({"PE_RELEASE": TAG, "PE_RELEASE_REPOSITORY": BUILDS, "PE_PROJECT": "alice/proj", "PE_MAINTAINER": "me", "REGISTRY": "reg/r", "PE_LISTED": "alpha=x",
+                    "PE_STAGE": "check", "OUT_DIR": os.path.join(self.tmp, "o")})
+        self.assertIn("listed:", str(c.exception))
+        print("PASS T239.4.6 S6: an unknown value, an id named twice and a malformed pair stop the job check")
+
+    def test_s7_no_listed_input_writes_the_entry_text_as_before(self):
+        es = self.gather(cfg(maintained="beta"), self.release())
+        for e in es:
+            old = "\n".join(["id = %s" % P.q(e["id"])] + ["%s = %s" % (k, P.q(e[k])) for k in ("name", "kind", "state", "maintainer", "repository")]
+                            + ["", "[%s]" % e["part"], "version = %s" % P.q(e["version"]), "url = %s" % P.q(e["url"]), "size = %d" % e["size"],
+                               "sha256 = %s" % P.q(e["sha256"]), "idcode = %s" % P.q(e["idcode"])]) + "\n"
+            self.assertEqual(P.toml(es, e["id"]), old)
+        print("PASS T239.4.6 S7: without the input every entry text equals the text of before the field")
+
     def test_the_toml_passes_the_registrys_entry_rules(self):
         es = self.gather(cfg(), self.release())
         _, errs = P.entrymod.validate_set({"cores/%s.toml" % i: P.toml(es, i) for i in P.ids_of(es)})
@@ -769,6 +804,21 @@ class Stages(Base):
         self.assertIn("a checked entry of the kind core", str(c.exception))
         print("PASS T321 S1: the job send runs no SDK code, compares url, size, sha256, maintainer and state of every entry with the release's file and the call's "
               "inputs, and refuses a changed entry, a file the release lacks, another tag, a wrong shape, a skipped id")
+
+    def test_s5_send_derives_listed_again_from_the_input(self):
+        self.api(self.release())
+        path = self.check(PE_LISTED="alpha=hidden")
+        self.assertEqual(self.send(path, PE_LISTED="alpha=hidden"), 0)
+        with open(os.path.join(self.tmp, "out-send", "cores", "alpha.toml")) as f:
+            self.assertIn('listed = "hidden"', f.read())
+        for inp in ("", "alpha=test"):
+            with self.assertRaises(SystemExit) as c:
+                self.send(path, PE_LISTED=inp)
+            self.assertIn("differs from the file and this call's inputs in listed", str(c.exception))
+        with self.assertRaises(SystemExit) as c:
+            self.send(self.edit(path, lambda d: d["entries"][0].update(listed="test")), PE_LISTED="alpha=hidden")
+        self.assertIn("in listed", str(c.exception))
+        print("PASS T239.4.6 S5: the job send derives listed again from the input and stops on a differing checked entry")
 
     def test_send_with_a_builds_cor_files(self):
         d = os.path.join(self.tmp, "cor-in")

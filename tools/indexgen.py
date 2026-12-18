@@ -6,7 +6,7 @@ import entry as entrymod
 from common import PARTS
 
 INDEX_FORMAT = 1
-FIELDS = ("id", "name", "kind", "state", "maintainer", "repository")
+FIELDS = ("id", "name", "kind", "state", "maintainer", "repository", "listed")
 
 
 def build(entries):
@@ -16,7 +16,7 @@ def build(entries):
         rows = []
         for e in sorted(entries, key=lambda x: x["id"]):
             if part in e:
-                row = {k: e[k] for k in FIELDS}
+                row = {k: e.get(k, "stable") if k == "listed" else e[k] for k in FIELDS}
                 row.update({k: e[part][k] for k in entrymod.PART_KEYS})
                 rows.append(row)
         out[part] = {"format": INDEX_FORMAT, "part": part, "entries": rows}
