@@ -96,7 +96,8 @@ as `login`, with `person` = your GitHub login. The entry's `maintainer` stays th
 Register by hand (what core-example's `tools/register.py` does for you):
 
 1. A signing key without a passphrase (the workflow signs unattended): `ssh-keygen -t ed25519 -N "" -C "<login> trx64 registry signing" -f registry_key`.
-2. A classic token of your account with the scope `public_repo` (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)).
+2. A classic token of your account with the scopes `public_repo` and `workflow` (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)).
+   `workflow` lets your fork of this repository follow a change of its workflow files; without it GitHub refuses that sync, and the branch of an entry may be refused too.
 3. Both as secrets of the repository that calls publish-entry: `gh secret set REGISTRY_SSH_KEY < registry_key` and `gh secret set REGISTRY_TOKEN` (it asks for the token).
 4. A pull request to this repository that adds your table to `maintainers.toml`: `login` = your GitHub login, `cores` = your core ids, `key` = the one line of
    `registry_key.pub`. Alex merges it (code owner). From then on your signed entries merge by themselves.
@@ -140,7 +141,7 @@ Inputs (strings, except `dry-run`):
 
 Secrets, all optional: `REGISTRY_APP_KEY`, `REGISTRY_TOKEN`, `REGISTRY_SSH_KEY`. A caller under another owner cannot use `secrets: inherit`: pass them by name, as below.
 Sender, first match: `app-id` with `REGISTRY_APP_KEY` (an installation token for this repository alone; the branch goes into this repository, the author is `<slug>[bot]`);
-else `REGISTRY_TOKEN`, a classic token with the scope `public_repo` (a fork of this repository in your account receives the branch; the token's login must equal `maintainer`);
+else `REGISTRY_TOKEN`, a classic token with the scopes `public_repo` and `workflow` (a fork of this repository in your account receives the branch; the token's login must equal `maintainer`);
 else the files are the artifact `registry-entries`, a `::warning::` and the job stays green.
 
 Pin the call to a commit: `uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>`. The workflow checks out its own code at that same commit
