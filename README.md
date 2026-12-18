@@ -27,7 +27,7 @@ The organization's members (Alex, Mike, Rick) run the registry as a team; host e
 | Example | `example` | [Jondalar](https://github.com/Jondalar) | experimental | [trx64-mc/core-example](https://github.com/trx64-mc/core-example) | 0.1.3 | - |
 | Game Boy | `gameboy` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MC-GameBoy](https://github.com/Jondalar/TRX64U-MC-GameBoy) | 0.2.0 | - |
 | Game Boy Advance | `gba` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MC-GameBoy](https://github.com/Jondalar/TRX64U-MC-GameBoy) | 0.2.0 | - |
-| Mattel Intellivision | `intv` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/intv-trx64u](https://github.com/OldMan2525/intv-trx64u) | 0.3.0 | - |
+| Mattel Intellivision | `intv` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/intv-trx64u](https://github.com/OldMan2525/intv-trx64u) | 0.3.1 | - |
 | SNK Neo Geo | `neogeo` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.0.1 | - |
 | Nintendo Entertainment System | `nes` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
 | Commodore PET | `pet` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.0 | - |
@@ -97,7 +97,8 @@ as `login`, with `person` = your GitHub login. The entry's `maintainer` stays th
 Register by hand (what core-example's `tools/register.py` does for you):
 
 1. A signing key without a passphrase (the workflow signs unattended): `ssh-keygen -t ed25519 -N "" -C "<login> trx64 registry signing" -f registry_key`.
-2. A classic token of your account with the scope `public_repo` (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)).
+2. A classic token of your account with the scopes `public_repo` and `workflow` (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)).
+   `workflow` lets your fork of this repository follow a change of its workflow files; without it GitHub refuses that sync, and the branch of an entry may be refused too.
 3. Both as secrets of the repository that calls publish-entry: `gh secret set REGISTRY_SSH_KEY < registry_key` and `gh secret set REGISTRY_TOKEN` (it asks for the token).
 4. A pull request to this repository that adds your table to `maintainers.toml`: `login` = your GitHub login, `cores` = your core ids, `key` = the one line of
    `registry_key.pub`. Alex merges it (code owner). From then on your signed entries merge by themselves.
@@ -141,7 +142,7 @@ Inputs (strings, except `dry-run`):
 
 Secrets, all optional: `REGISTRY_APP_KEY`, `REGISTRY_TOKEN`, `REGISTRY_SSH_KEY`. A caller under another owner cannot use `secrets: inherit`: pass them by name, as below.
 Sender, first match: `app-id` with `REGISTRY_APP_KEY` (an installation token for this repository alone; the branch goes into this repository, the author is `<slug>[bot]`);
-else `REGISTRY_TOKEN`, a classic token with the scope `public_repo` (a fork of this repository in your account receives the branch; the token's login must equal `maintainer`);
+else `REGISTRY_TOKEN`, a classic token with the scopes `public_repo` and `workflow` (a fork of this repository in your account receives the branch; the token's login must equal `maintainer`);
 else the files are the artifact `registry-entries`, a `::warning::` and the job stays green.
 
 Pin the call to a commit: `uses: trx64-mc/registry/.github/workflows/publish-entry.yml@<commit>`. The workflow checks out its own code at that same commit

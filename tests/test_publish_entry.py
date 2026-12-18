@@ -465,6 +465,55 @@ class Send(Base):
         pr = [c for c in g.calls if c[0] == "POST" and c[1] == "repos/reg/r/pulls"][0][2]
         self.assertEqual(pr["head"], "me:entry-v1.0.0-cores-1")
 
+    def test_a_fork_sync_refused_for_the_workflow_scope_goes_on_from_the_registrys_head(self):
+        # registry #26: merge-upstream refused because the registry changed a workflow and the token has public_repo only
+        class NoWorkflowScope(FakeGh):
+            def call(self, method, path, body=None):
+                if path.endswith("/merge-upstream"):
+                    self.calls.append((method, path, body))
+                    P.die("POST %s: HTTP 422 Upstream commits contain workflow changes, which require the `workflow` scope" % path)
+                if path.startswith("repos/me/r/git/ref/heads/main"):
+                    return {"object": {"sha": "old"}}   # the fork's main stayed behind
+                return FakeGh.call(self, method, path, body)
+        made = []
+        only, _, _ = self.run_it({"REGISTRY_TOKEN": "tok"}, gh=lambda b, t: made.append(NoWorkflowScope()) or made[-1])
+        self.assertFalse(only)
+        g = made[0]
+        self.assertIn(("POST", "repos/me/r/merge-upstream"), [(c[0], c[1]) for c in g.calls])
+        ref = [c for c in g.calls if c[0] == "POST" and c[1] == "repos/me/r/git/refs"][0][2]
+        self.assertEqual(ref["sha"], "abc")   # the registry's head, not the fork's "old"
+        self.assertTrue([c for c in g.calls if c[0] == "POST" and c[1] == "repos/reg/r/pulls"])
+
+    def test_a_branch_refused_for_the_workflow_scope_names_the_scope(self):
+        class NoWorkflowScope(FakeGh):
+            def call(self, method, path, body=None):
+                if path.endswith("/merge-upstream") or path == "repos/me/r/git/refs":
+                    P.die("POST %s: HTTP 422 refusing to allow a Personal Access Token to create or update workflow without `workflow` scope" % path)
+                return FakeGh.call(self, method, path, body)
+        with self.assertRaises(SystemExit) as c:
+            self.run_it({"REGISTRY_TOKEN": "tok"}, gh=lambda b, t: NoWorkflowScope())
+        self.assertIn("needs a token with the scope `workflow`", str(c.exception))
+
+    def test_another_refusal_of_the_fork_sync_still_stops(self):
+        class Refused(FakeGh):
+            def call(self, method, path, body=None):
+                if path.endswith("/merge-upstream"):
+                    P.die("POST %s: HTTP 409 merge conflict" % path)
+                return FakeGh.call(self, method, path, body)
+        with self.assertRaises(SystemExit) as c:
+            self.run_it({"REGISTRY_TOKEN": "tok"}, gh=lambda b, t: Refused())
+        self.assertIn("merge conflict", str(c.exception))
+
+    def test_a_login_with_workflow_in_its_name_does_not_hide_another_refusal(self):
+        class Refused(FakeGh):
+            def call(self, method, path, body=None):
+                if path.endswith("/merge-upstream"):
+                    P.die("POST repos/myworkflow/r/merge-upstream: HTTP 409 merge conflict")
+                return FakeGh.call(self, method, path, body)
+        with self.assertRaises(SystemExit) as c:
+            self.run_it({"REGISTRY_TOKEN": "tok"}, gh=lambda b, t: Refused())
+        self.assertIn("merge conflict", str(c.exception))
+
     def test_a_token_of_another_login_than_the_maintainer_opens_nothing(self):
         with self.assertRaises(SystemExit) as c:
             self.run_it({"REGISTRY_TOKEN": "tok"}, gh=lambda b, t: FakeGh(), c=cfg(maintainer="someoneelse"))

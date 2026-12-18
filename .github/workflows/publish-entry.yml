@@ -64,7 +64,7 @@ on:
         description: "The GitHub App's private key (PEM); with app-id the pull requests come from the app"
         required: false
       REGISTRY_TOKEN:
-        description: "A classic token (scope public_repo) of the maintainer's account; the branch goes into his fork"
+        description: "A classic token (scopes public_repo and workflow) of the maintainer's account; the branch goes into his fork"
         required: false
       REGISTRY_SSH_KEY:
         description: "The private SSH key that signs core entries (its public half is in maintainers.toml)"

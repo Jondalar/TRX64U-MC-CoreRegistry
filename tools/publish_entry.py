@@ -13,7 +13,7 @@ every setting comes from the environment (the workflow passes the caller's input
                          on these files (PE_RELEASE, optional here, names the tag of the entries' url, else "unreleased"), the run is a dry run; no .txu
   REGISTRY               owner/name of the registry (the called workflow's own repository)
   REGISTRY_APP_ID + REGISTRY_APP_KEY   the GitHub App: installation token for the registry alone, branch in the registry, author <slug>[bot]. Wins over REGISTRY_TOKEN
-  REGISTRY_TOKEN         classic token with public_repo: branch in the maintainer's fork; its login must be PE_MAINTAINER
+  REGISTRY_TOKEN         classic token with public_repo and workflow: branch in the maintainer's fork; its login must be PE_MAINTAINER
   REGISTRY_SSH_KEY       private key; core entries are signed (ssh-keygen -Y sign -n trx64u-mc-registry), a host entry never
   GH_TOKEN               optional, reads of the releases API only
   OUT_DIR                where the files go when no pull request is opened (default ./registry-out); with PE_STAGE=check: where entries.json goes
@@ -488,6 +488,9 @@ def _read(p):
         return f.read()
 
 
+SCOPE_REFUSAL = "`workflow`"   # GitHub's refusal of a change to a workflow file names the token scope so
+
+
 def pull_request(api, reg, me, branch, title, body, files, pause=None, direct=False):
     """One pull request: a branch from the registry's head, the files, the pull request (an open one for the same head is reused). direct (the app): the branch is
     in the registry itself and the head is the bare branch; else the branch is in the fork of `me` and the head is me:branch."""
@@ -503,13 +506,26 @@ def pull_request(api, reg, me, branch, title, body, files, pause=None, direct=Fa
                 if api.call("GET", "repos/%s/git/ref/heads/%s" % (fork, base)):
                     break
                 time.sleep(5)
-        api.call("POST", "repos/%s/merge-upstream" % fork, {"branch": base})
+        try:
+            api.call("POST", "repos/%s/merge-upstream" % fork, {"branch": base})
+        except SystemExit as e:
+            # GitHub refuses the sync when the registry changed a workflow file since the fork last moved and the token lacks the scope `workflow`
+            # (registry #26). The entry branch below starts at the registry's head, not at the fork's: it is tried anyway, and if GitHub refuses
+            # that too, the run stops naming the scope. GitHub puts the scope in backticks, which no login or path can hold.
+            if SCOPE_REFUSAL not in str(e):
+                raise
+            print("publish_entry: %s not synced with %s (the token lacks the scope `workflow`); the entry branch starts at the registry's head" % (fork, reg))
     head = api.call("GET", "repos/%s/git/ref/heads/%s" % (reg, base))["object"]["sha"]
     branch = re.sub(r"[^A-Za-z0-9._-]", "-", branch)
-    if api.call("GET", "repos/%s/git/ref/heads/%s" % (fork, branch)):
-        api.call("PATCH", "repos/%s/git/refs/heads/%s" % (fork, branch), {"sha": head, "force": True})
-    else:
-        api.call("POST", "repos/%s/git/refs" % fork, {"ref": "refs/heads/" + branch, "sha": head})
+    try:
+        if api.call("GET", "repos/%s/git/ref/heads/%s" % (fork, branch)):
+            api.call("PATCH", "repos/%s/git/refs/heads/%s" % (fork, branch), {"sha": head, "force": True})
+        else:
+            api.call("POST", "repos/%s/git/refs" % fork, {"ref": "refs/heads/" + branch, "sha": head})
+    except SystemExit as e:
+        if direct or SCOPE_REFUSAL not in str(e):
+            raise
+        die("the branch in %s needs a token with the scope `workflow` as well as `public_repo` (README, Register by hand); %s" % (fork, str(e).replace("publish_entry: ", "", 1)))
     for dest, src in files:
         cur = api.call("GET", "repos/%s/contents/%s?ref=%s" % (fork, dest, branch))
         put = {"message": "%s: %s" % (title, dest), "branch": branch, "content": base64.b64encode(_read(src)).decode()}
