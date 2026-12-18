@@ -1,0 +1,42 @@
+# Which core is whose (T239.4.1 D6): one line per core id, `<id> = "<GitHub login of the person>"`, exactly so (one space each side of =).
+# An id listed here is that person's only: nobody else's signed entry merges for it.
+# A trusted maintainer (a table in maintainers.toml) appends lines with his own login at the end of this file by a pull request, and the
+# registry workflow merges it by itself when it only appends such lines, for ids that no other person's entry holds. Any other change
+# (a changed, removed or moved line: a takeover) waits for the team's review (way 1).
+# An id that is neither here nor has an entry is free: the first signed entry of a trusted maintainer takes it, and from then on the
+# entry's `maintainer` field holds it. Ids starting `host-` are Alex's always and never listed.
+
+# Alex's: the cores of the publisher app (MultiCore, GameBoy, TRX64-Ultimate, Kawari)
+amiga = "Jondalar"
+amiga1200 = "Jondalar"
+c128 = "Jondalar"
+c264 = "Jondalar"
+c64scpu = "Jondalar"
+cpc = "Jondalar"
+ddt_mandel = "Jondalar"
+neogeo = "Jondalar"
+nes = "Jondalar"
+pet = "Jondalar"
+snes = "Jondalar"
+vc20 = "Jondalar"
+zx = "Jondalar"
+zxnext = "Jondalar"
+gameboy = "Jondalar"
+gba = "Jondalar"
+trx64u = "Jondalar"
+trx64uk = "Jondalar"
+# Alex's: his other cores without an entry yet (MultiCore, the MSX fork)
+apple2 = "Jondalar"
+atari800 = "Jondalar"
+c64ref = "Jondalar"
+ddt_novic = "Jondalar"
+diag = "Jondalar"
+msx = "Jondalar"
+null = "Jondalar"
+# OldMan2525's
+egal2 = "OldMan2525"
+intv = "OldMan2525"
+defender = "OldMan2525"
+coleco = "OldMan2525"
+vectrex = "OldMan2525"
+ti99 = "OldMan2525"

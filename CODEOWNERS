@@ -1,5 +1,6 @@
 # Host entries (kind host, id starting host-), the trust lists, the workflows and the scripts are Alex's.
-# Core entries are not listed: the team reviews and merges them, and a trusted maintainer's signed pull request merges by itself (tools/mergepolicy.py).
+# Core entries and core-ids.toml are not listed: the team reviews and merges them, and a trusted maintainer's signed entries and the lines
+# he appends to core-ids.toml with his own login merge by themselves (tools/mergepolicy.py, T239.4.1 D6).
 /cores/host-*.toml        @Jondalar
 /cores/host-*.toml.sig    @Jondalar
 /maintainers.toml         @Jondalar

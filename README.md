@@ -35,6 +35,7 @@ The organization's members (Alex, Mike, Rick) run the registry as a team; host e
 | TRX64U | `trx64u` | [Jondalar](https://github.com/Jondalar) | maintained | [Jondalar/TRX64-Ultimate](https://github.com/Jondalar/TRX64-Ultimate) | 0.4.2 | - |
 | TRX64UK | `trx64uk` | [Jondalar](https://github.com/Jondalar) | maintained | [Jondalar/TRX64-Ultimate-Kawari](https://github.com/Jondalar/TRX64-Ultimate-Kawari) | 0.3.1 | - |
 | VIC-20 | `vc20` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.4.0 | - |
+| Vectrex | `vectrex` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/vectrex-trx64u](https://github.com/OldMan2525/vectrex-trx64u) | 0.3.3 | - |
 | ZX Spectrum 48K / 128K | `zx` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
 | ZX Spectrum Next | `zxnext` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
 
@@ -86,9 +87,14 @@ add `state`, `maintainer`, `repository` and the URL's owner, repository and tag.
 that names the core otherwise changes at its first publish-entry run. The SDK's own `tools/cor_pack.py check <file>.cor` prints the whole manifest
 (a 50T file only: it compares the bitstream with the XC7A50T); the SDK tarball comes with `python3 -I tools/sdktools.py --fetch <folder>`.
 
-**Way 2, signed entry.** Alex adds your public SSH key and your core ids to `maintainers.toml` once. Your release workflow writes the entry, signs it
+**Way 2, signed entry.** Alex adds your public SSH key to `maintainers.toml` once. Which core is whose stands in `core-ids.toml`, one line
+`<id> = "<login>"` per core: an id there is that person's only. A new core needs no approval: your first signed entry takes an id that is
+neither in `core-ids.toml` nor has an entry, and from then on the entry's `maintainer` field holds it. To hold an id before its first release,
+append a line `<id> = "<your login>"` at the end of `core-ids.toml` by a pull request: the workflow merges it by itself when it only appends such
+lines for ids that no other person's entry holds. Any other change there (a changed, removed or moved line: a takeover) waits for the team's
+review (way 1). Your release workflow writes the entry, signs it
 with `ssh-keygen -Y sign -f <key> -n trx64u-mc-registry cores/<id>.toml` (that writes `cores/<id>.toml.sig`) and opens the pull request from your account.
-When the checks are green, the signature verifies, only your cores change and none is of the kind `host`, the workflow merges it by itself.
+When the checks are green, the signature verifies, every id is yours or free and none is of the kind `host`, the workflow merges it by itself.
 `maintainers.toml`, `free-sources.toml`, the scripts and the workflows are always Alex's.
 
 The pull request may come from a GitHub App instead of your account: `maintainers.toml` then lists the App's bot login (`<slug>[bot]`, slug in lower case, digits and single hyphens)
@@ -100,8 +106,8 @@ Register by hand (what core-example's `tools/register.py` does for you):
 2. A classic token of your account with the scopes `public_repo` and `workflow` (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)).
    `workflow` lets your fork of this repository follow a change of its workflow files; without it GitHub refuses that sync, and the branch of an entry may be refused too.
 3. Both as secrets of the repository that calls publish-entry: `gh secret set REGISTRY_SSH_KEY < registry_key` and `gh secret set REGISTRY_TOKEN` (it asks for the token).
-4. A pull request to this repository that adds your table to `maintainers.toml`: `login` = your GitHub login, `cores` = your core ids, `key` = the one line of
-   `registry_key.pub`. Alex merges it (code owner). From then on your signed entries merge by themselves.
+4. A pull request to this repository that adds your table to `maintainers.toml`: `login` = your GitHub login, `key` = the one line of
+   `registry_key.pub`. Alex merges it (code owner). From then on your signed entries merge by themselves, for every id that is yours or free.
 
 ### Publish from your release workflow
 
