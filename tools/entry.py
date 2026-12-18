@@ -3,9 +3,9 @@ import os
 import re
 import tomllib
 
-from common import BOT_PAT, HOST_PREFIX, IDCODE_MASK, KINDS, MAX_ENTRY, OWNER_PAT, PARTS, REPO_PAT, STATES
+from common import BOT_PAT, HOST_PREFIX, IDCODE_MASK, KINDS, LISTED, MAX_ENTRY, OWNER_PAT, PARTS, REPO_PAT, STATES
 
-TOP_KEYS = {"id", "name", "kind", "state", "maintainer", "repository"}
+TOP_KEYS = {"id", "name", "kind", "state", "maintainer", "repository", "listed"}
 PART_KEYS = ("version", "url", "size", "sha256", "idcode")
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 LOGIN_RE = re.compile(OWNER_PAT)                         # a person: the entry field maintainer
@@ -61,6 +61,8 @@ def validate(text, filename):
             bad("id", "an entry of the kind host has an id starting '%s', and only such an entry (CODEOWNERS names that path)" % HOST_PREFIX)
     if "state" in d and d["state"] not in STATES:
         bad("state", "'%s' is not one of %s" % (d["state"], ", ".join(STATES)))
+    if "listed" in d and d["listed"] not in LISTED:
+        bad("listed", "'%s' is not one of %s" % (d["listed"], ", ".join(LISTED)))
     if "maintainer" in d and not (isinstance(d["maintainer"], str) and LOGIN_RE.fullmatch(d["maintainer"])):
         bad("maintainer", "not a GitHub login")
     if "repository" in d and not (isinstance(d["repository"], str) and REPO_RE.fullmatch(d["repository"])):

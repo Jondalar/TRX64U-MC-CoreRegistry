@@ -39,6 +39,10 @@ on:
         description: "Core ids whose state is maintained, separated by spaces; every other id is experimental"
         type: string
         default: ""
+      listed:
+        description: "Pairs <id>=<hidden|test|stable>, separated by spaces: whether the board lists the entry; an id not named is stable"
+        type: string
+        default: ""
       host-id:
         description: "When set, a .txu of the release gives one host entry with this id (it must start with host-)"
         type: string
@@ -119,6 +123,7 @@ jobs:
           PE_MAINTAINER: ${{ inputs.maintainer || github.repository_owner }}
           PE_SKIP: ${{ inputs.skip }}
           PE_MAINTAINED: ${{ inputs.maintained }}
+          PE_LISTED: ${{ inputs.listed }}
           PE_HOST_ID: ${{ inputs.host-id }}
           PE_HOST_NAME: ${{ inputs.host-name }}
           REGISTRY: ${{ job.workflow_repository }}
@@ -178,6 +183,7 @@ jobs:
           PE_MAINTAINER: ${{ inputs.maintainer || github.repository_owner }}
           PE_SKIP: ${{ inputs.skip }}
           PE_MAINTAINED: ${{ inputs.maintained }}
+          PE_LISTED: ${{ inputs.listed }}
           PE_HOST_ID: ${{ inputs.host-id }}
           PE_HOST_NAME: ${{ inputs.host-name }}
           PE_DRY_RUN: ${{ (inputs.dry-run || inputs.cor-artifact != '') && 'true' || 'false' }}

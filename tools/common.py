@@ -8,6 +8,7 @@ PARTS = {
 IDCODE_MASK = 0x0FFFFFFF           # without the 4-bit version, as the host compares
 KINDS = ("core", "host")
 STATES = ("maintained", "experimental", "orphaned")
+LISTED = ("hidden", "test", "stable")   # whether the board lists an entry (T239.4.6); a missing field means stable
 HOST_PREFIX = "host-"              # the id of an entry of the kind host starts so; CODEOWNERS names that path
 SIG_NAMESPACE = "trx64u-mc-registry"   # the namespace of `ssh-keygen -Y sign -n` (T239.4.5 proposal)
 MAX_FILE = 64 * 1024 * 1024        # the largest file the check downloads

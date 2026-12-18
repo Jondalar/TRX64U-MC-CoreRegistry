@@ -31,6 +31,13 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(row["idcode"], "0362c093")
         self.assertEqual(idx["t100"]["entries"][0]["idcode"], "03631093")
 
+    def test_s3_every_row_carries_listed_and_a_missing_field_says_stable(self):
+        idx = indexgen.build(ents(entry_text(cid="a"), entry_text(cid="b", listed="hidden", parts={"t50": {}, "t100": {}}), entry_text(cid="c", listed="test")))
+        got = {p: {e["id"]: e["listed"] for e in idx[p]["entries"]} for p in idx}
+        self.assertEqual(got, {"t50": {"a": "stable", "b": "hidden", "c": "test"}, "t100": {"b": "hidden"}})
+        self.assertEqual((idx["t50"]["format"], idx["t100"]["format"]), (1, 1))
+        print("PASS T239.4.6 S3: every row of both index files carries listed (stable when the entry has none), a hidden entry stays, format 1")
+
     def test_s2_no_100t_core_means_an_empty_t100_index(self):
         idx = indexgen.build(ents(entry_text(cid="a")))
         self.assertEqual(idx["t100"], {"format": 1, "part": "t100", "entries": []})
