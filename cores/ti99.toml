@@ -1,0 +1,13 @@
+id = "ti99"
+name = "TI-99/4A"
+kind = "core"
+state = "experimental"
+maintainer = "OldMan2525"
+repository = "OldMan2525/ti99-trx64u"
+
+[t50]
+version = "0.3.3"
+url = "https://github.com/OldMan2525/ti99-trx64u/releases/download/v0.3.3/ti99.cor"
+size = 3183434
+sha256 = "8fa3a43b366826846f9ac2f30a921f97672d01b6e48838af176b58f4114966fd"
+idcode = "0362c093"
