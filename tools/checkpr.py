@@ -16,9 +16,10 @@ import download  # noqa: E402
 import entry as entrymod  # noqa: E402
 import filerule  # noqa: E402
 import hookscheck  # noqa: E402
+import mergepolicy  # noqa: E402
 import releasecheck  # noqa: E402
 import urlrule  # noqa: E402
-from common import MAX_ENTRIES_PER_PR, RegError, safe  # noqa: E402
+from common import MAX_ENTRIES_PER_PR, MAX_LIST, RegError, safe  # noqa: E402
 
 ENTRY = "cores/"
 
@@ -87,6 +88,14 @@ def check(head, base, files, fetch=download.fetch, offline=False, release=releas
         else:
             kept.append((p, st))
     errs += filerule.check_files(kept, reader)
+    # a changed maintainers.toml or core-ids.toml must parse, or every signed pull request after its merge would wait (T239.4.1 D6)
+    for name, parse in (("maintainers.toml", mergepolicy.parse_maintainers), (mergepolicy.CORE_IDS, mergepolicy.parse_core_ids)):
+        if any(p == name and st != "removed" for p, st in kept):
+            try:
+                b = _read(head, name)
+                errs += ["%s: over %d bytes" % (name, MAX_LIST)] if len(b) > MAX_LIST else parse(b.decode("utf-8"))[1]
+            except (OSError, RegError, UnicodeDecodeError) as e:
+                errs.append("%s: %s" % (name, e))
     # free sources from the default branch
     try:
         hosts, e = hookscheck.free_hosts(_read(base, "free-sources.toml").decode("utf-8"))

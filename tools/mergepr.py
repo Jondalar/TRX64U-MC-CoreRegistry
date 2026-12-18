@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mergepolicy  # noqa: E402
-from common import safe  # noqa: E402
+from common import MAX_LIST, safe  # noqa: E402
 
 
 def _opt(root, rel):
@@ -21,8 +21,24 @@ def _opt(root, rel):
         return f.read(1 << 20)
 
 
-def gather(head, base, files):
-    ids = sorted({m.group(1) for p, _ in files for m in (mergepolicy.ENTRY_RE.fullmatch(p) or mergepolicy.SIG_RE.fullmatch(p),) if m})
+def _list(root, rel):
+    """(text or None, errors) of maintainers.toml or core-ids.toml: a file over MAX_LIST bytes or not UTF-8 is an error, never read in part."""
+    p = os.path.join(root, rel)
+    if os.path.islink(p) or not os.path.isfile(p):
+        return None, []
+    with open(p, "rb") as f:
+        b = f.read(MAX_LIST + 1)
+    if len(b) > MAX_LIST:
+        return None, ["%s: over %d bytes" % (rel, MAX_LIST)]
+    try:
+        return b.decode("utf-8"), []
+    except UnicodeDecodeError:
+        return None, ["%s: not UTF-8" % rel]
+
+
+def gather(head, base, files, more_ids=()):
+    """The entries of the pull request on both sides; `more_ids` (the ids its core-ids.toml adds) are read on the default branch too."""
+    ids = sorted({m.group(1) for p, _ in files for m in (mergepolicy.ENTRY_RE.fullmatch(p) or mergepolicy.SIG_RE.fullmatch(p),) if m} | set(more_ids))
     base_entries, head_entries = {}, {}
     for cid in ids:
         b = _opt(base, "cores/%s.toml" % cid)
@@ -38,13 +54,22 @@ def decide(head, base, files, author, base_ref, default_branch, checks_green=Tru
     why = []
     if base_ref != default_branch:
         why.append("the pull request targets %s, not the default branch %s" % (base_ref, default_branch))
-    mt = _opt(base, "maintainers.toml")
-    try:
-        maint, errs = mergepolicy.parse_maintainers(mt.decode("utf-8") if mt is not None else "")
-    except UnicodeDecodeError:
-        maint, errs = {}, ["maintainers.toml: not UTF-8"]
-    be, he = gather(head, base, files)
-    ok, w = mergepolicy.decide(author, files, maint, be, he, checks_green)
+    mt, errs = _list(base, "maintainers.toml")
+    maint, e = mergepolicy.parse_maintainers(mt or "")
+    errs += e
+    ci, e = _list(base, mergepolicy.CORE_IDS)
+    errs += e or ([] if ci is not None else ["%s: missing on the default branch" % mergepolicy.CORE_IDS])
+    core_ids, e = mergepolicy.parse_core_ids(ci) if ci is not None else (None, [])
+    errs += e
+    texts, more = (ci, None), ()
+    if any(p == mergepolicy.CORE_IDS for p, _ in files):
+        hc, e = _list(head, mergepolicy.CORE_IDS)
+        errs += ["the pull request's " + x for x in e]
+        texts = (ci, hc)
+        if hc is not None:
+            more = sorted(set(mergepolicy.parse_core_ids(hc)[0]) - set(core_ids or {}))
+    be, he = gather(head, base, files, more)
+    ok, w = mergepolicy.decide(author, files, maint, be, he, checks_green, core_ids=core_ids, core_ids_texts=texts)
     why = errs + why + w
     return (not why), why
 
