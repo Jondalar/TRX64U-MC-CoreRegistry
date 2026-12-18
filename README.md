@@ -19,6 +19,7 @@ The organization's members (Alex, Mike, Rick) run the registry as a team; host e
 | Commodore 128 | `c128` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.1 | - |
 | Commodore 264 (C16, Plus/4) | `c264` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.0 | - |
 | C64 with SuperCPU | `c64scpu` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.1 | - |
+| ColecoVision | `coleco` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/coleco-trx64u](https://github.com/OldMan2525/coleco-trx64u) | 0.3.3 | - |
 | Amstrad CPC 464 / 664 / 6128 | `cpc` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
 | DDT Mandelbrot (mandelbrUlt) | `ddt_mandel` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.0 | - |
 | Defender | `defender` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/defender-trx64u](https://github.com/OldMan2525/defender-trx64u) | 0.3.3 | - |
