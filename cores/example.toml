@@ -2,6 +2,7 @@ id = "example"
 name = "Example"
 kind = "core"
 state = "experimental"
+listed = "hidden"
 maintainer = "Jondalar"
 repository = "trx64-mc/core-example"
 
