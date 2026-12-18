@@ -14,6 +14,7 @@ MAX_FILE = 64 * 1024 * 1024        # the largest file the check downloads
 MAX_ENTRY = 4096                   # an entry file, bytes
 MAX_SIG = 2048                     # a .sig file, bytes
 MAX_ENTRIES_PER_PR = 10
+MAX_LIST = 64 * 1024               # maintainers.toml and core-ids.toml, bytes: a longer file is an error, never read in part
 # GitHub names: an owner is letters, digits and single hyphens (no dot); a repository is letters, digits, . _ - (not "." or "..").
 OWNER_PAT = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
 BOT_PAT = r"(?=[^\[]{1,39}\[)[a-z0-9]+(?:-[a-z0-9]+)*\[bot\]"      # a GitHub App's bot login: its slug (lower case, digits, single hyphens) and "[bot]"

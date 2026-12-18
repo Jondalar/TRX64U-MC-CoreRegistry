@@ -79,6 +79,20 @@ class CheckPrTest(unittest.TestCase):
         self.put("cores/demo.toml", entry_text())
         self.assertEqual(checkpr.check(self.head, self.base, [("cores/demo.toml", "added")], fetch=None, offline=True), [])
 
+    def test_d6_a_changed_maintainers_or_core_ids_file_must_parse(self):
+        self.put("maintainers.toml", '[[maintainer]]\nlogin = "a"\ncores = ["x"]\nkey = "k"\n')
+        errs = checkpr.check(self.head, self.base, [("maintainers.toml", "modified")], offline=True)
+        self.assertTrue(any(e.startswith("maintainers.toml: maintainer 1: unknown key cores") for e in errs), errs)
+        self.put("maintainers.toml", '# none yet\n')
+        self.assertEqual(checkpr.check(self.head, self.base, [("maintainers.toml", "modified")], offline=True), [])
+        self.put("core-ids.toml", 'x = "a"\nhost-y = "a"\n')
+        errs = checkpr.check(self.head, self.base, [("core-ids.toml", "modified")], offline=True)
+        self.assertTrue(any(e.startswith("core-ids.toml: 'host-y'") for e in errs), errs)
+        self.put("core-ids.toml", 'x = "a"\n')
+        self.assertEqual(checkpr.check(self.head, self.base, [("core-ids.toml", "modified")], offline=True), [])
+        self.put("core-ids.toml", "#" * 70000 + "\n")
+        self.assertIn("core-ids.toml: over 65536 bytes", checkpr.check(self.head, self.base, [("core-ids.toml", "modified")], offline=True))
+
     def test_empty_file_list_is_not_green(self):
         self.assertIn("lists no changed file", checkpr.check(self.head, self.base, [], offline=True)[0])
 
