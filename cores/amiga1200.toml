@@ -6,8 +6,8 @@ maintainer = "Jondalar"
 repository = "Jondalar/TRX64U-MultiCore"
 
 [t50]
-version = "0.5.0"
-url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/amiga1200.cor"
-size = 3253700
-sha256 = "bbc92af564535640a2a72ede5573e0a521dabdd4edb9fb183b7cfc41f4e6a699"
+version = "0.6.0"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.5/amiga1200.cor"
+size = 3292299
+sha256 = "9f99ef89af89772be1d5bfa84d211a92ff33f30c3172aa39aeca8de1d016e23f"
 idcode = "0362c093"

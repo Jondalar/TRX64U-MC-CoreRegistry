@@ -7,7 +7,7 @@ repository = "Jondalar/TRX64U-MultiCore"
 
 [t50]
 version = "0.2.0"
-url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.3/pet.cor"
-size = 3189406
-sha256 = "054a815094b6365e3c890b69b4aa13f0d770dad833e9afd56c4375d3a601936b"
+url = "https://github.com/Jondalar/TRX64U-MultiCore/releases/download/v0.3.5/pet.cor"
+size = 3212314
+sha256 = "91254cc7a713ee867b9f69fccc5bb024a090f222f705ee0b64431a3064204613"
 idcode = "0362c093"
