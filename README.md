@@ -14,13 +14,13 @@ The organization's members (Alex, Mike, Rick) run the registry as a team; host e
 
 | Name | Id | Maintainer | State | Repository | t50 | t100 |
 |---|---|---|---|---|---|---|
-| Amiga (OCS/ECS, 68000) | `amiga` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.4.0 | - |
-| Amiga 1200 (AGA, 68020) | `amiga1200` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.5.0 | - |
-| Commodore 128 | `c128` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.1 | - |
-| Commodore 264 (C16, Plus/4) | `c264` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.0 | - |
-| C64 with SuperCPU | `c64scpu` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.1 | - |
+| Amiga (OCS/ECS, 68000) | `amiga` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.5.0 | - |
+| Amiga 1200 (AGA, 68020) | `amiga1200` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.6.0 | - |
+| Commodore 128 | `c128` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.3.0 | - |
+| Commodore 264 (C16, Plus/4) | `c264` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.3.0 | - |
+| C64 with SuperCPU | `c64scpu` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.3.0 | - |
 | ColecoVision | `coleco` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/coleco-trx64u](https://github.com/OldMan2525/coleco-trx64u) | 0.3.3 | - |
-| Amstrad CPC 464 / 664 / 6128 | `cpc` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.1.0 | - |
+| Amstrad CPC 464 / 664 / 6128 | `cpc` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.0 | - |
 | DDT Mandelbrot (mandelbrUlt) | `ddt_mandel` | [Jondalar](https://github.com/Jondalar) | experimental | [Jondalar/TRX64U-MultiCore](https://github.com/Jondalar/TRX64U-MultiCore) | 0.2.0 | - |
 | Defender | `defender` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/defender-trx64u](https://github.com/OldMan2525/defender-trx64u) | 0.3.3 | - |
 | Epoch Galaxy II | `egal2` | [OldMan2525](https://github.com/OldMan2525) | experimental | [OldMan2525/egal2-trx64u](https://github.com/OldMan2525/egal2-trx64u) | 0.3.3 | - |
